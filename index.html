@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="sl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b1020">
+  <title>Strela – razdalja</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon.svg">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>⚡ Strela</h1>
+    <span id="status" class="pill">ustavljeno</span>
+  </header>
+
+  <main>
+    <section class="readout">
+      <div class="label" id="readoutLabel">Zadnja razdalja</div>
+      <div class="big" id="distance">– km</div>
+      <div class="sub" id="readoutSub">Pritisni »Začni« in usmeri kamero v nebo.</div>
+    </section>
+
+    <section class="controls">
+      <button id="startBtn" class="primary">▶ Začni</button>
+      <button id="flashBtn" title="Ročno označi blisk">⚡ Blisk</button>
+      <button id="thunderBtn" title="Ročno označi grom">🔊 Grom</button>
+    </section>
+
+    <section class="viz">
+      <video id="video" playsinline muted></video>
+      <canvas id="chart" width="600" height="220"></canvas>
+      <div class="legend">
+        <span class="lg-y">■ svetloba (blisk)</span>
+        <span class="lg-b">■ zvok 20–250 Hz [dB]</span>
+        <span class="lg-r">│ prag groma</span>
+      </div>
+    </section>
+
+    <details class="settings">
+      <summary>Nastavitve</summary>
+      <label>Temperatura zraka: <b><span id="tempVal">15</span> °C</b>
+        → hitrost zvoka <b><span id="vVal">340</span> m/s</b>
+        <input type="range" id="temp" min="-10" max="40" step="1" value="15">
+      </label>
+      <button id="tempFetch" class="small">📍 Pridobi trenutno temperaturo (Open-Meteo)</button>
+      <label>Občutljivost bliska (prag svetlosti): <b><span id="flashThrVal">10</span></b>
+        <input type="range" id="flashThr" min="3" max="40" step="1" value="10">
+      </label>
+      <label>Prag groma nad šumom: <b><span id="thunderThrVal">10</span> dB</b>
+        <input type="range" id="thunderThr" min="4" max="25" step="1" value="10">
+      </label>
+      <label class="row"><input type="checkbox" id="lockExposure"> Poskusi zakleniti osvetlitev kamere (pomaga podnevi)</label>
+      <label class="row"><input type="checkbox" id="autoThunder" checked> Samodejno zaznavaj grom (sicer samo gumb 🔊)</label>
+    </details>
+
+    <section class="log">
+      <div class="log-head">
+        <h2>Dnevnik</h2>
+        <button id="clearLog" class="small">Počisti</button>
+      </div>
+      <ol id="logList"></ol>
+    </section>
+
+    <p class="hint">
+      Napotki: telefon naj miruje (npr. naslonjen na okno), zaslon ostane prižgan.
+      Aplikacija ne predvaja nobenih zvokov, da ne moti mikrofona.
+      Razdalja velja do <i>najbližjega</i> dela kanala strele. Grom se sliši do ~20 km.
+    </p>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>
