@@ -1,5 +1,5 @@
 import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
-import { PermissionsAndroid, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import { Image, PermissionsAndroid, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { useKeepAwake } from 'expo-keep-awake';
@@ -15,6 +15,9 @@ import { CAMERA_HTML, GRID_H, GRID_W } from './src/cameraHtml';
 import { Sim } from './src/sim';
 
 const APP_VERSION = '1.0.0';
+/** logotip Intogrid (tema je vedno temna → bel napis); razmerje 8,68 : 1 kot v ostalih aplikacijah */
+const LOGO = require('./assets/intogrid-logo-white.png');
+const LOGO_W = 170;
 const CFG_KEY = 'strela-cfg';
 const LOG_KEY = 'strela-log';
 const MAX_LOG = 200;
@@ -234,7 +237,10 @@ function Main() {
       {running && <KeepAwake />}
       <ScrollView contentContainerStyle={s.scroll}>
         <View style={s.header}>
-          <Text style={s.h1}>⚡ Strela</Text>
+          <View>
+            <Image source={LOGO} style={s.logo} resizeMode="contain" accessibilityLabel="Intogrid" />
+            <Text style={s.h1}>⚡ Strela</Text>
+          </View>
           <Text style={[s.pill, p ? s.pillWait : running ? s.pillOn : null]}>{status}</Text>
         </View>
 
@@ -535,8 +541,9 @@ const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 const s = StyleSheet.create({
   root: { flex: 1, backgroundColor: C.bg },
   scroll: { padding: 12, paddingBottom: 40, maxWidth: 720, width: '100%', alignSelf: 'center' },
-  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 },
-  h1: { color: C.text, fontSize: 22, fontWeight: '700' },
+  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14, gap: 8 },
+  logo: { width: LOGO_W, height: LOGO_W / 8.68, marginBottom: 6 },
+  h1: { color: C.text, fontSize: 20, fontWeight: '700' },
   h2: { color: C.text, fontSize: 16, fontWeight: '600' },
   pill: { color: C.dim, backgroundColor: C.card, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 99, fontSize: 12, overflow: 'hidden' },
   pillOn: { color: C.thunder, backgroundColor: C.okBg },
