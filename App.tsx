@@ -8,10 +8,10 @@ import Svg, { Line, Polyline, Text as SvgText } from 'react-native-svg';
 import { WebView } from 'react-native-webview';
 import { requestRecordingPermissionsAsync, setAudioModeAsync, useAudioStream, type AudioStreamBuffer } from 'expo-audio';
 import {
-  BandRms, ClockMap, DEFAULT_CONFIG, HIST_MS, StrikeDetector, fmtDist, soundSpeed,
-  type DetectorConfig, type LogEntry, type Measurement,
+  AREA_STEPS, BandRms, ClockMap, DEFAULT_CONFIG, HIST_MS, StrikeDetector, fmtDist, soundSpeed,
+  type DetectorConfig, type LogEntry, type Measurement, type RejectReason,
 } from './src/detector';
-import { CAMERA_HTML } from './src/cameraHtml';
+import { CAMERA_HTML, GRID_H, GRID_W } from './src/cameraHtml';
 import { Sim } from './src/sim';
 
 const APP_VERSION = '1.0.0';
@@ -22,6 +22,15 @@ const MAX_LOG = 200;
 const UI_MS = 100;
 /** poudarek zaslona ob blisku, ms */
 const FLASH_HL_MS = 700;
+/** obvestilo o zavrnjenem blisku ostane vidno, ms */
+const REJECT_SHOW_MS = 4000;
+const REJECT_TEXT: Record<RejectReason, string> = {
+  slow: 'svetloba je naraščala počasi (žarometi?)',
+  steady: 'luč je ostala prižgana',
+};
+const AREA_LABEL: Record<number, string> = { 0.125: '⅛', 0.25: '¼', 0.5: '½' };
+/** predogled kamere, širina v pt */
+const CAM_W = 112;
 
 const C = {
   bg: '#0b0d10',
@@ -72,6 +81,11 @@ function Main() {
   const [last, setLast] = useState<Measurement | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [, setTick] = useState(0);
+  /** višina/širina slike kamere */
+  const [aspect, setAspect] = useState(0.75);
+  const [editMask, setEditMask] = useState(false);
+  const [maskMsg, setMaskMsg] = useState<string | null>(null);
+  const [cardW, setCardW] = useState(320);
 
   // ---------- shranjevanje ----------
   useEffect(() => {
@@ -135,6 +149,7 @@ function Main() {
     let m: any;
     try { m = JSON.parse(raw); } catch { return; }
     if (m.type === 'frame') det.frame(m.t, m.c);
+    else if (m.type === 'size' && m.w > 0 && m.h > 0) setAspect(m.h / m.w);
     else if (m.type === 'ready') setCam({ state: 'on' });
     else if (m.type === 'error') setCam({ state: 'error', msg: m.message });
   }, [det]);
@@ -178,20 +193,39 @@ function Main() {
     AsyncStorage.removeItem(LOG_KEY).catch(() => {});
   };
 
+  // ---------- maska ----------
+  const toggleCell = (i: number) =>
+    setCfg(c => ({ ...c, mask: c.mask.includes(i) ? c.mask.filter(x => x !== i) : [...c.mask, i].sort((a, b) => a - b) }));
+  const suggestMask = () => {
+    const sug = det.suggestMask();
+    if (!running || det.frameCount < 90) setMaskMsg('Kamera mora teči vsaj 3 s.');
+    else if (!sug.length) setMaskMsg('Ni polj, ki bi se pogosto spreminjala.');
+    else {
+      setCfg(c => ({ ...c, mask: Array.from(new Set([...c.mask, ...sug])).sort((a, b) => a - b) }));
+      setMaskMsg(`Dodanih ${sug.filter(i => !cfg.mask.includes(i)).length} polj, ki se spreminjajo.`);
+    }
+  };
+
   // ---------- prikaz ----------
   const now = Date.now();
-  const p = det.pending[0];
+  const p = det.waiting();
+  const nWaiting = det.pending.filter(q => !q.result).length;
   const v = soundSpeed(cfg.tempC);
+  const rej = det.lastReject && now - det.lastReject.t < REJECT_SHOW_MS ? det.lastReject : null;
   let label = 'Zadnja razdalja', big = '– km', sub = 'Tapni »Začni« in usmeri kamero v nebo.';
   if (p) {
     const dt = (now - p.t) / 1000;
-    label = 'Blisk zaznan – čakam na grom …';
+    label = p.confirmed ? 'Blisk zaznan – čakam na grom …' : 'Blisk? Preverjam, ali ugasne …';
     big = fmtDist(dt * v);
-    sub = `Δt ${dt.toFixed(1).replace('.', ',')} s${det.pending.length > 1 ? ` · v čakanju ${det.pending.length} bliski` : ''}`;
+    sub = `Δt ${dt.toFixed(1).replace('.', ',')} s${nWaiting > 1 ? ` · v čakanju ${nWaiting} bliski` : ''}`;
   } else if (last) {
     big = fmtDist(last.dist);
     sub = `Δt ${last.dt.toFixed(1).replace('.', ',')} s · v = ${last.v.toFixed(0)} m/s · ${last.manual ? 'ročno' : 'samodejno'}${last.ambiguous ? ' · ⚠ dvoumno' : ''}`;
   }
+  if (!p && rej) sub = `Zavrnjeno – ${REJECT_TEXT[rej.why]}`;
+  const nRej = det.rejects.slow + det.rejects.steady;
+  const camW = editMask ? Math.max(CAM_W, cardW - 26) : CAM_W;
+  const camH = editMask ? Math.min(camW * aspect, 460) : clamp(CAM_W * aspect, 60, 150);
   const flashHl = now - det.lastFlashAt < FLASH_HL_MS;
   const status = p ? 'čaka grom' : running ? 'posluša' : 'ustavljeno';
 
@@ -217,16 +251,36 @@ function Main() {
           <Btn style={s.btnSmall} onPress={() => { if (!det.thunder(Date.now(), true)) setMicErr(null); }} label="🔊 Grom" />
         </View>
 
-        <View style={s.card}>
-          <View style={s.camRow}>
-            <View style={s.camBox}>
+        <View style={s.card} onLayout={e => setCardW(e.nativeEvent.layout.width)}>
+          <View style={[s.camRow, editMask && s.camCol]}>
+            <View style={[s.camBox, { width: camW, height: camH }]}>
               {running ? <CameraFeed onMessage={onCamMsg} /> : <Text style={[s.dim, s.small, s.center]}>kamera izklopljena</Text>}
+              <MaskGrid mask={cfg.mask} editable={editMask} onToggle={toggleCell} />
             </View>
-            <View style={s.flex}>
-              <SensorLine ok={cam.state === 'on'} text={camText(cam)} />
-              <SensorLine ok={running && !micErr} text={!running ? 'Mikrofon: izklopljen' : micErr ? `Mikrofon: ${micErr}` : 'Mikrofon: posluša'} />
-              <Text style={[s.dim, s.small]}>Grom ≈ 3 s na km · v = {v.toFixed(0)} m/s pri {cfg.tempC} °C</Text>
-            </View>
+            {editMask ? (
+              <View>
+                <Text style={[s.dim, s.small, s.maskHelp]}>
+                  Tapni polja, ki naj se ne upoštevajo (cesta, okna, svetilke). Rdeča = izključeno.
+                  {maskMsg ? `\n${maskMsg}` : ''}
+                </Text>
+                <View style={s.row}>
+                  <Btn style={s.btnSmall} onPress={suggestMask} label="Predlagaj" />
+                  <Btn style={s.btnSmall} onPress={() => { setCfg(c => ({ ...c, mask: [] })); setMaskMsg(null); }} label="Počisti" />
+                  <Btn style={[s.btnSmall, s.btnStart]} onPress={() => { setEditMask(false); setMaskMsg(null); }} label="Končano" />
+                </View>
+              </View>
+            ) : (
+              <View style={s.flex}>
+                <SensorLine ok={cam.state === 'on'} text={camText(cam)} />
+                <SensorLine ok={running && !micErr} text={!running ? 'Mikrofon: izklopljen' : micErr ? `Mikrofon: ${micErr}` : 'Mikrofon: posluša'} />
+                <Text style={[s.dim, s.small]}>Grom ≈ 3 s na km · v = {v.toFixed(0)} m/s pri {cfg.tempC} °C</Text>
+                {nRej > 0 && (
+                  <Text style={[s.dim, s.small]}>Zavrnjenih svetil: {nRej} (počasnih {det.rejects.slow}, prižganih {det.rejects.steady})</Text>
+                )}
+                <Btn style={[s.btnTiny, s.maskBtn]} onPress={() => setEditMask(true)}
+                  label={`▦ Maska${cfg.mask.length ? ` (${cfg.mask.length})` : ''}`} />
+              </View>
+            )}
           </View>
           <Chart det={det} now={now} cfg={cfg} />
           <View style={s.legend}>
@@ -246,6 +300,12 @@ function Main() {
               onChange={d => setCfg(c => ({ ...c, tempC: clamp(c.tempC + d, -20, 45) }))} />
             <Stepper label="Prag bliska" value={`${cfg.flashThr}`} sub="manjše = občutljivejše"
               onChange={d => setCfg(c => ({ ...c, flashThr: clamp(c.flashThr + d, 3, 40) }))} />
+            <Stepper label="Del slike, ki mora posvetliti" value={AREA_LABEL[cfg.areaFrac] ?? `${cfg.areaFrac}`}
+              sub="večje = manj lažnih zaznav od posameznih luči"
+              onChange={d => setCfg(c => {
+                const i = clamp(AREA_STEPS.indexOf(c.areaFrac) + d, 0, AREA_STEPS.length - 1);
+                return { ...c, areaFrac: AREA_STEPS[i < 0 ? 1 : i] };
+              })} />
             <Stepper label="Prag groma" value={`${cfg.thunderDb} dB`} sub="nad šumom pred bliskom"
               onChange={d => setCfg(c => ({ ...c, thunderDb: clamp(c.thunderDb + d, 4, 25) }))} />
             <View style={s.stepRow}>
@@ -305,6 +365,26 @@ function CameraFeed({ onMessage }: { onMessage: (s: string) => void }) {
       onMessage={e => onMessage(e.nativeEvent.data)}
       style={s.webview}
     />
+  );
+}
+
+/** mreža 8×6 čez predogled kamere; izključena polja rdeče */
+function MaskGrid({ mask, editable, onToggle }: { mask: number[]; editable: boolean; onToggle: (i: number) => void }) {
+  if (!editable && !mask.length) return null;
+  return (
+    <View style={[StyleSheet.absoluteFill, { pointerEvents: editable ? 'auto' : 'none' }]}>
+      {Array.from({ length: GRID_H }, (_, r) => (
+        <View key={r} style={s.maskRow}>
+          {Array.from({ length: GRID_W }, (_, c) => {
+            const i = r * GRID_W + c;
+            return (
+              <Pressable key={c} disabled={!editable} onPress={() => onToggle(i)}
+                style={[s.maskCell, editable && s.maskCellEdit, mask.includes(i) && s.maskOn]} />
+            );
+          })}
+        </View>
+      ))}
+    </View>
   );
 }
 
@@ -393,7 +473,7 @@ function Chart({ det, now, cfg }: { det: StrikeDetector; now: number; cfg: Detec
     audPts.push(`${x(m.t).toFixed(1)},${ay(m.db).toFixed(1)}`);
   }
 
-  const p = det.pending[0];
+  const p = det.waiting();
   const tl = det.thunderLine();
   const ft = ly(det.flashThreshold());
 
@@ -419,7 +499,8 @@ function Chart({ det, now, cfg }: { det: StrikeDetector; now: number; cfg: Detec
         )}
         {det.marks.map((m, i) => (
           <Line key={i} x1={x(m.t)} y1={0} x2={x(m.t)} y2={H - 14}
-            stroke={m.type === 'flash' ? C.accent : C.thunder} strokeWidth={2} />
+            stroke={m.type === 'flash' ? C.accent : m.type === 'thunder' ? C.thunder : C.dim}
+            strokeDasharray={m.type === 'rejected' ? '3 3' : undefined} strokeWidth={2} />
         ))}
       </Svg>
     </View>
@@ -480,8 +561,15 @@ const s = StyleSheet.create({
   btnTiny: { paddingVertical: 6, paddingHorizontal: 10 },
   pressed: { opacity: 0.7 },
   camRow: { flexDirection: 'row', gap: 10, marginBottom: 8 },
-  camBox: { width: 112, height: 84, borderRadius: 8, overflow: 'hidden', backgroundColor: '#000', alignItems: 'center', justifyContent: 'center' },
-  webview: { width: 112, height: 84, backgroundColor: '#000' },
+  camCol: { flexDirection: 'column' },
+  camBox: { borderRadius: 8, overflow: 'hidden', backgroundColor: '#000', alignItems: 'center', justifyContent: 'center' },
+  webview: { flex: 1, alignSelf: 'stretch', backgroundColor: '#000' },
+  maskRow: { flex: 1, flexDirection: 'row' },
+  maskCell: { flex: 1 },
+  maskCellEdit: { borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.35)' },
+  maskOn: { backgroundColor: 'rgba(255,60,50,0.45)' },
+  maskHelp: { marginVertical: 8, lineHeight: 17 },
+  maskBtn: { alignSelf: 'flex-start', marginTop: 6 },
   legend: { flexDirection: 'row', flexWrap: 'wrap', gap: 12, marginTop: 4 },
   settings: { gap: 14 },
   stepRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },

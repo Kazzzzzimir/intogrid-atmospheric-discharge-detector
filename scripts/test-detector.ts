@@ -1,5 +1,8 @@
 // Preizkus zaznave:  node scripts/test-detector.ts
-import { BandRms, StrikeDetector, DEFAULT_CONFIG, MAX_WAIT_MS, type LogEntry, type Measurement } from '../src/detector.ts';
+import {
+  BandRms, StrikeDetector, DEFAULT_CONFIG, MAX_WAIT_MS,
+  type DetectorConfig, type LogEntry, type Measurement,
+} from '../src/detector.ts';
 
 let fails = 0;
 function check(name: string, ok: boolean, info = '') {
@@ -7,50 +10,47 @@ function check(name: string, ok: boolean, info = '') {
   if (!ok) fails++;
 }
 const rnd = () => Math.random();
+const FRAME = 1000 / 30;
+const quiet = () => -60 + rnd() * 4;
+const loudAfter = (ms0: number) => (ms: number) => (ms >= ms0 ? -30 + rnd() * 3 : quiet());
 
-/** simulacija: šum, blisk ob flashMs, zvok po funkciji dbAt(ms) */
-function run(opts: { totalMs: number; flashFrames: number[]; dbAt: (ms: number) => number }) {
-  const det = new StrikeDetector(DEFAULT_CONFIG);
+/** simulacija: sličice po cellsAt(frame) (30 fps), zvok po dbAt(ms) na 10 ms */
+function run(opts: { totalMs: number; cellsAt: (f: number) => number[]; dbAt: (ms: number) => number; cfg?: Partial<DetectorConfig> }) {
+  const det = new StrikeDetector({ ...DEFAULT_CONFIG, ...opts.cfg });
   const out: LogEntry[] = [];
   det.onResult = e => out.push(e);
   const t0 = 1_700_000_000_000;
   let frame = 0;
   for (let ms = 0; ms < opts.totalMs; ms += 10) {
-    while (frame * (1000 / 30) <= ms) {
-      const bright = opts.flashFrames.includes(frame);
-      det.frame(t0 + frame * (1000 / 30), Array.from({ length: 48 }, () => (bright ? 140 : 20) + rnd() * 2));
+    while (frame * FRAME <= ms) {
+      det.frame(t0 + frame * FRAME, opts.cellsAt(frame));
       frame++;
     }
     det.audio(t0 + ms, opts.dbAt(ms));
   }
-  return { det, out };
+  return { det, out, msOf: (m: Measurement) => m.at - t0 };
 }
-const quiet = () => -60 + rnd() * 4;
+/** mreža 48 polj: ozadje 20 + šum, plus(i, f) doda svetlost polju i v sličici f */
+const grid = (plus: (i: number, f: number) => number) => (f: number) =>
+  Array.from({ length: 48 }, (_, i) => 20 + rnd() * 2 + plus(i, f));
+const flashAt = (frames: number[], amp = 120, cells = (_i: number) => true) =>
+  grid((i, f) => (frames.includes(f) && cells(i) ? amp : 0));
 
-// 1) grom 5 s po blisku pri 15 °C → 1702 m
+// ---------- osnovno ----------
 {
-  const { out } = run({ totalMs: 10000, flashFrames: [60, 61], dbAt: ms => (ms < 7000 ? quiet() : -28 - (ms - 7000) * 0.003 + rnd() * 4) });
+  const { out } = run({ totalMs: 10000, cellsAt: flashAt([60, 61]), dbAt: ms => (ms < 7000 ? quiet() : -28 - (ms - 7000) * 0.003 + rnd() * 4) });
   const m = out[0] as Measurement;
   check('osnovna meritev 5 s', out.length === 1 && !m.none && Math.abs(m.dist - 1702) < 5, m && `${m.dist?.toFixed(0)} m`);
 }
-
-// 2) kratek pok 50 ms ne sme sprožiti; pravi grom 2,1 s po blisku
 {
-  const { out } = run({
-    totalMs: 6000, flashFrames: [60],
-    dbAt: ms => (ms >= 3000 && ms < 3050 ? -25 : ms >= 4100 ? -30 + rnd() * 3 : quiet()),
-  });
+  const { out } = run({ totalMs: 6000, cellsAt: flashAt([60]), dbAt: ms => (ms >= 3000 && ms < 3050 ? -25 : ms >= 4100 ? -30 + rnd() * 3 : quiet()) });
   const m = out[0] as Measurement;
   check('kratek pok prezrt', out.length === 1 && Math.abs(m.dt - 2.1) < 0.02, m && `Δt ${m.dt?.toFixed(2)} s`);
 }
-
-// 3) ponovni udari (300 ms narazen) = en blisk
 {
-  const { det } = run({ totalMs: 3000, flashFrames: [40, 41, 49, 50], dbAt: quiet });
+  const { det } = run({ totalMs: 3000, cellsAt: flashAt([40, 41, 49, 50]), dbAt: quiet });
   check('ponovni udari združeni', det.pending.length === 1, `${det.pending.length} čakajočih`);
 }
-
-// 4) brez groma → po MAX_WAIT_MS zapis »ni groma«
 {
   const det = new StrikeDetector(DEFAULT_CONFIG);
   const out: LogEntry[] = [];
@@ -60,8 +60,6 @@ const quiet = () => -60 + rnd() * 4;
   for (let ms = 2000; ms < MAX_WAIT_MS + 3000; ms += 10) det.audio(ms, quiet());
   check('brez groma → zapis', out.length === 1 && out[0].none === true);
 }
-
-// 5) dva bliska, grom → prvi dobi rezultat, označen kot dvoumen
 {
   const det = new StrikeDetector(DEFAULT_CONFIG);
   const out: LogEntry[] = [];
@@ -74,7 +72,74 @@ const quiet = () => -60 + rnd() * 4;
   check('dvoumnost', out.length >= 1 && m.ambiguous && Math.abs(m.dt - 4) < 0.02, m && `Δt ${m.dt?.toFixed(2)} s`);
 }
 
-// 6) pasovni filter: 100 Hz prepusti, 2 kHz duši
+// ---------- okoliška svetila ----------
+{
+  // žarometi: polja 0–15 v 600 ms (18 sličic) zrastejo za 120 in ostanejo; nato hrup
+  const { det, out } = run({
+    totalMs: 6000, dbAt: loudAfter(3000),
+    cellsAt: grid((i, f) => (i < 16 && f >= 60 ? Math.min(1, (f - 60) / 18) * 120 : 0)),
+  });
+  check('žarometi (počasen dvig) zavrnjeni', out.length === 0 && det.rejects.slow + det.rejects.steady >= 1 && det.pending.length === 0,
+    `počasen ${det.rejects.slow}, ne ugasne ${det.rejects.steady}, rezultatov ${out.length}`);
+  const sug = det.suggestMask();
+  check('predlog maske vsebuje polja žarometov', sug.length > 0 && sug.every(i => i < 16), `[${sug.join(', ')}]`);
+}
+{
+  // luč se prižge v hipu in ostane prižgana; 3 s kasneje hrup
+  const { det, out } = run({
+    totalMs: 6000, dbAt: loudAfter(3000),
+    cellsAt: grid((_i, f) => (f >= 60 ? 60 : 0)),
+  });
+  check('prižgana luč (ne ugasne) zavrnjena', out.length === 0 && det.rejects.steady === 1, `ne ugasne ${det.rejects.steady}, rezultatov ${out.length}`);
+  check('luč čez celo sliko ne predlaga maske', det.suggestMask().length === 0, `[${det.suggestMask().join(', ')}]`);
+}
+{
+  // avto, ki zapelje mimo: polja 0–11 svetla 0,8 s, dvig v 6 sličicah
+  const { det, out } = run({
+    totalMs: 4000, dbAt: quiet,
+    cellsAt: grid((i, f) => (i < 12 && f >= 60 && f < 84 ? Math.min(1, (f - 60) / 6) * 100 : 0)),
+  });
+  check('mimovozeči avto zavrnjen', out.length === 0 && det.pending.length === 0 && det.rejects.slow === 1, `počasen ${det.rejects.slow}`);
+}
+{
+  // blisk samo v maskiranih poljih 0–11
+  const { det } = run({
+    totalMs: 3000, dbAt: quiet, cfg: { mask: Array.from({ length: 12 }, (_, i) => i) },
+    cellsAt: flashAt([60, 61], 150, i => i < 12),
+  });
+  check('maska: blisk v maskiranih poljih prezrt', det.pending.length === 0 && det.marks.length === 0);
+}
+{
+  // delež slike: +40 v 4 poljih → pri ¼ zaznan, pri ½ ne
+  const a = run({ totalMs: 3000, dbAt: quiet, cellsAt: flashAt([60], 40, i => i < 4), cfg: { areaFrac: 0.25 } });
+  const b = run({ totalMs: 3000, dbAt: quiet, cellsAt: flashAt([60], 40, i => i < 4), cfg: { areaFrac: 0.5 } });
+  check('delež slike ¼ / ½', a.det.pending.length === 1 && b.det.pending.length === 0, `¼: ${a.det.pending.length}, ½: ${b.det.pending.length}`);
+}
+
+// ---------- strele, ki morajo ostati ----------
+{
+  // blizu: nebo sveti 0,6 s, grom že po 0,3 s → rezultat po potrditvi, Δt 0,3 s
+  const { out } = run({ totalMs: 3000, dbAt: loudAfter(2300), cellsAt: flashAt(Array.from({ length: 18 }, (_, k) => 60 + k)) });
+  const m = out[0] as Measurement;
+  check('bližnji udar (grom pred potrditvijo)', out.length === 1 && Math.abs(m.dt - 0.3) < 0.02, m && `Δt ${m.dt?.toFixed(2)} s, ${m.dist?.toFixed(0)} m`);
+}
+{
+  // dvojni udar brez temne vrzeli: +30, po 200 ms +120, nato temno
+  const { det } = run({
+    totalMs: 3000, dbAt: quiet,
+    cellsAt: grid((_i, f) => (f >= 60 && f < 66 ? 30 : f >= 66 && f < 69 ? 120 : 0)),
+  });
+  check('dvojni udar (drugi svetlejši) potrjen', det.pending.length === 1 && det.pending[0].confirmed && det.rejects.slow === 0,
+    `potrjen ${det.pending[0]?.confirmed}, počasen ${det.rejects.slow}`);
+}
+{
+  // predlog maske: polji 5 in 6 utripata
+  const { det } = run({ totalMs: 6000, dbAt: quiet, cellsAt: grid((i, f) => ((i === 5 || i === 6) && f % 2 ? 15 : 0)) });
+  const sug = det.suggestMask();
+  check('predlog maske najde utripajoči polji', sug.length === 2 && sug.includes(5) && sug.includes(6), `[${sug.join(', ')}]`);
+}
+
+// ---------- filter ----------
 {
   const sr = 48000;
   const sine = (f: number) => Float32Array.from({ length: sr }, (_, i) => 0.5 * Math.sin((2 * Math.PI * f * i) / sr));

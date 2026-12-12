@@ -42,8 +42,25 @@ QR kodo skeniraj s kamero iPhona (odpre se v Expo Go). Če se ne poveže: `npx e
 Na grafu (zadnjih 15 s): rumeno je svetloba (prag črtkano), modro glasnost v pasu 20–250 Hz,
 rdeča črtkana črta je prag groma za čakajoči blisk, navpične črte so zaznani blisk (rumeno) in grom (zeleno).
 
-**Nastavitve**: temperatura zraka (za hitrost zvoka), prag bliska (manj = občutljiveje), prag groma
+**Nastavitve**: temperatura zraka (za hitrost zvoka), prag bliska (manj = občutljiveje), del slike, ki
+mora posvetliti (⅛, ¼, ½ – večje = manj lažnih zaznav od posameznih luči), prag groma
 (dB nad šumom pred bliskom), samodejni grom vklop/izklop.
+
+### Okoliška svetila (avtomobili, ulične luči, okna)
+
+Aplikacija sama zavrže svetlobo, ki ni podobna blisku:
+- **počasen dvig** – žarometi in luči z zatemnitvijo naraščajo več sličic, blisk v eni;
+- **ne ugasne** – blisk ugasne v manj kot 1,5 s, prižgana luč ostane prižgana.
+
+Zaznan blisk je zato najprej »na preizkusu« (»Blisk? Preverjam, ali ugasne …«); čas za razdaljo se kljub
+temu šteje od trenutka bliska. Zavrnjeni bliski so na grafu sivi črtkani, ob kameri je število zavrnjenih.
+
+**Maska** (gumb ▦ Maska ob kameri): predogled se poveča in razdeli na 8×6 polj. Tapni polja, ki naj se ne
+upoštevajo (cesta, okna, svetilke) – rdeča so izključena. **Predlagaj** samodejno označi polja, ki se pogosto
+spreminjajo (utripanje), in polja, kjer je bila že zavrnjena lokalna luč (npr. po prvem mimovozečem avtu).
+Maska ostane shranjena.
+
+Najbolj pomaga, če kamero usmeriš nad obzorje, da ceste in oken sploh ni v kadru.
 
 ## Kako deluje
 
@@ -70,5 +87,7 @@ rdeča črtkana črta je prag groma za čakajoči blisk, navpične črte so zazn
 - Ikone: `node scripts/make-icons.mjs`
 - Preverjanje tipov in lint: `npx tsc --noEmit`, `npx expo lint`
 - Spletni predogled: `npx expo start --web`. Brez kamere in mikrofona v konzoli:
-  `__strela.sim.start()`, `__strela.sim.strike(3)` (blisk zdaj, grom čez 3 s → 1,02 km), `__strela.sim.stop()`
+  `__strela.sim.start()`, `__strela.sim.strike(3)` (blisk zdaj, grom čez 3 s → 1,02 km),
+  `__strela.sim.headlights()`, `__strela.sim.lamp()`, `__strela.sim.flicker()` (svetila, ki morajo biti zavrnjena),
+  `__strela.sim.stop()`
 - Prejšnja spletna različica (PWA) je v mapi `pwa/` (`node pwa/serve.js 8090`).

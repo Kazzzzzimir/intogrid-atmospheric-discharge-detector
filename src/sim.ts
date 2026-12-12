@@ -1,14 +1,21 @@
 /*
  * Simulacija kamere in mikrofona za spletni predogled (brskalnik nima kamere/mikrofona ali neba).
- * V konzoli:  __strela.sim.start();  __strela.sim.strike(3)  → blisk zdaj, grom čez 3 s;  __strela.sim.stop()
+ * V konzoli:
+ *   __strela.sim.strike(3)    blisk zdaj, grom čez 3 s
+ *   __strela.sim.headlights() žarometi: polja 0–15 počasi posvetlijo in ostanejo 2 s
+ *   __strela.sim.lamp()       luč se v hipu prižge in ostane 4 s
+ *   __strela.sim.flicker()    polji 5 in 6 utripata 6 s (za »Predlagaj« masko)
+ *   __strela.sim.stop()
  */
 import type { StrikeDetector } from './detector';
+
+type Effect = { from: number; to: number; add: (i: number, t: number) => number };
 
 export class Sim {
   private det: StrikeDetector;
   private timer: ReturnType<typeof setInterval> | null = null;
   private last = 0;
-  private flashUntil = 0;
+  private effects: Effect[] = [];
   private thunderAt = Infinity;
   private thunderEnd = 0;
 
@@ -27,8 +34,13 @@ export class Sim {
       const now = Date.now();
       for (let t = this.last; t < now; t += 10) this.det.audio(t, this.db(t));
       this.last = now;
-      const bright = now < this.flashUntil;
-      this.det.frame(now, Array.from({ length: 48 }, () => (bright ? 140 : 20) + Math.random() * 2));
+      this.effects = this.effects.filter(e => e.to > now - 1000);
+      const cells = Array.from({ length: 48 }, (_, i) => {
+        let v = 20 + Math.random() * 2;
+        for (const e of this.effects) if (now >= e.from && now < e.to) v += e.add(i, now - e.from);
+        return v;
+      });
+      this.det.frame(now, cells);
     }, 33);
   }
 
@@ -37,13 +49,29 @@ export class Sim {
     this.timer = null;
   }
 
-  /** blisk zdaj, grom po delaySec */
-  strike(delaySec = 3) {
+  private effect(ms: number, add: Effect['add']) {
     this.start();
     const now = Date.now();
-    this.flashUntil = now + 70;
-    this.thunderAt = now + delaySec * 1000;
+    this.effects.push({ from: now, to: now + ms, add });
+  }
+
+  /** blisk zdaj, grom po delaySec */
+  strike(delaySec = 3) {
+    this.effect(70, () => 120);
+    this.thunderAt = Date.now() + delaySec * 1000;
     this.thunderEnd = this.thunderAt + 3000;
+  }
+
+  headlights() {
+    this.effect(2600, (i, dt) => (i < 16 ? Math.min(1, dt / 600) * 120 : 0));
+  }
+
+  lamp() {
+    this.effect(4000, () => 60);
+  }
+
+  flicker() {
+    this.effect(6000, (i, dt) => ((i === 5 || i === 6) && Math.floor(dt / 33) % 2 ? 15 : 0));
   }
 
   private db(t: number) {

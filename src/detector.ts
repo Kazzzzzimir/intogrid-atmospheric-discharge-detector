@@ -2,10 +2,19 @@
  * Zaznava bliska (svetlost kamere) in groma (glasnost mikrofona) ter izračun razdalje.
  * Brez odvisnosti od React Native, da se da preizkusiti v Node (scripts/test-detector.ts).
  * Vsi časi so v ms epohe (Date.now / performance.timeOrigin + t).
+ *
+ * Ločevanje bliska od okoliških svetil:
+ *  - delež slike: posvetliti se mora vsaj cfg.areaFrac aktivnih polj (povprečje zgornjega deleža porastov),
+ *  - hiter dvig: večina porasta mora nastati v zadnjih 2 sličicah (žarometi naraščajo počasi),
+ *  - ugasnitev: blisk je najprej »na preizkusu«; potrdi se, ko svetloba v DECAY_MS pade nazaj,
+ *    sicer se zavrže (prižgana luč ostane prižgana). Čas za razdaljo se šteje od dviga.
+ *  - maska: polja v cfg.mask se ne upoštevajo (cesta, okna, ulične luči).
  */
 
+export const GRID_CELLS = 48; // 8 × 6
+
 export type DetectorConfig = {
-  /** prag bliska: porast svetlosti (0–255) v zgornji četrtini celic */
+  /** prag bliska: porast svetlosti (0–255) v zgornjem deležu polj */
   flashThr: number;
   /** prag groma: dB nad šumom pred bliskom */
   thunderDb: number;
@@ -13,9 +22,17 @@ export type DetectorConfig = {
   tempC: number;
   /** samodejno zaznavanje groma (sicer le gumb) */
   autoThunder: boolean;
+  /** kolikšen del (nemaskiranih) polj se mora posvetliti: 1/8, 1/4, 1/2 */
+  areaFrac: number;
+  /** indeksi polj, ki se ne upoštevajo */
+  mask: number[];
 };
 
-export const DEFAULT_CONFIG: DetectorConfig = { flashThr: 10, thunderDb: 10, tempC: 15, autoThunder: true };
+export const AREA_STEPS = [0.125, 0.25, 0.5];
+
+export const DEFAULT_CONFIG: DetectorConfig = {
+  flashThr: 10, thunderDb: 10, tempC: 15, autoThunder: true, areaFrac: 0.25, mask: [],
+};
 
 /** dolžina zgodovine za graf, ms */
 export const HIST_MS = 15000;
@@ -25,10 +42,20 @@ export const MAX_WAIT_MS = 90000;
 export const FLASH_GROUP_MS = 1000;
 /** najkrajši Δt (≈50 m), izloči zamik med senzorjema, ms */
 export const MIN_DELAY_MS = 150;
+/** blisk mora v tem času ugasniti, ms */
+export const DECAY_MS = 1500;
+/** ugasnil = porast pade pod ta delež vrha */
+const DECAY_FRAC = 0.35;
+/** vsaj ta delež vrha mora nastati v enem skoku čez 2 sličici */
+const RISE_FRAC = 0.6;
+/** po tem času je vrh znan in se oceni hitrost dviga, ms */
+const SLOW_CHECK_MS = 300;
 /** grom mora trajati vsaj toliko 10-ms blokov */
 const ONSET_BLOCKS = 12;
-/** frames before flash detection starts (baseline warm-up) */
+/** sličice pred začetkom zaznave (osnovna linija) */
 const WARMUP_FRAMES = 20;
+/** spomin aktivnosti polj ~7 s pri 30 fps */
+const ACTIVITY_ALPHA = 0.005;
 
 export const soundSpeed = (tempC: number) => 331.3 + 0.606 * tempC;
 
@@ -45,7 +72,29 @@ export type Measurement = {
 export type Missed = { at: number; manual: boolean; none: true };
 export type LogEntry = Measurement | Missed;
 
-type Pending = { t: number; manual: boolean; floor: number };
+export type RejectReason = 'slow' | 'steady';
+export type Mark = { t: number; type: 'flash' | 'thunder' | 'rejected' };
+
+type Pending = {
+  t: number;
+  manual: boolean;
+  floor: number;
+  /** potrjen (ugasnil ali ročen) */
+  confirmed: boolean;
+  /** rezultat, če je grom prišel pred potrditvijo */
+  result?: Measurement;
+  /** samodejni blisk na preizkusu */
+  probe?: Probe;
+  mark: Mark;
+};
+type Probe = {
+  /** polja, ki so se posvetlila */
+  cells: number[];
+  /** osnovna linija pred bliskom (za ugasnitev in vrh) */
+  pre: Float32Array;
+  peak: number;
+  jump: number;
+};
 type Candidate = { t0: number; base: number; n: number; above: number };
 
 export function percentile(arr: number[], p: number): number {
@@ -63,15 +112,26 @@ export class StrikeDetector {
   cfg: DetectorConfig;
   lum: { t: number; s: number }[] = [];
   aud: { t: number; db: number }[] = [];
-  marks: { t: number; type: 'flash' | 'thunder' }[] = [];
+  marks: Mark[] = [];
   pending: Pending[] = [];
   scoreNoise = 2;
   lastFlashAt = -1e15;
+  /** števci zavrnjenih bliskov */
+  rejects: Record<RejectReason, number> = { slow: 0, steady: 0 };
+  lastReject: { t: number; why: RejectReason } | null = null;
+  /** povprečna sprememba svetlosti polja med sličicama (za predlog maske) */
+  activity: Float32Array = new Float32Array(GRID_CELLS);
+  /** kolikokrat je bilo polje del zavrnjene lokalne luči (za predlog maske) */
+  rejectHits: Float32Array = new Float32Array(GRID_CELLS);
   onResult: ((e: LogEntry) => void) | null = null;
+
   private cellEma: Float32Array | null = null;
+  private prev: Float32Array[] = [];
   private frames = 0;
   private lastBright = -1e15;
   private cand: Candidate | null = null;
+  private maskRef: number[] | null = null;
+  private active: number[] = [];
 
   constructor(cfg: DetectorConfig = DEFAULT_CONFIG) {
     this.cfg = { ...cfg };
@@ -80,57 +140,161 @@ export class StrikeDetector {
   /** ob ponovnem zagonu senzorjev */
   resetSensors() {
     this.cellEma = null;
+    this.prev = [];
     this.frames = 0;
     this.scoreNoise = 2;
     this.cand = null;
     this.lum = [];
     this.aud = [];
+    this.activity = new Float32Array(GRID_CELLS);
+    this.rejectHits = new Float32Array(GRID_CELLS);
+    this.rejects = { slow: 0, steady: 0 };
+    this.lastReject = null;
+  }
+
+  get frameCount() {
+    return this.frames;
   }
 
   flashThreshold() {
     return Math.max(this.cfg.flashThr, 5 * this.scoreNoise);
   }
 
-  /** prag groma za najstarejši čakajoči blisk (za graf) */
+  /** najstarejši blisk, ki še čaka na grom */
+  waiting(): Pending | undefined {
+    return this.pending.find(p => !p.result);
+  }
+
+  /** prag groma za čakajoči blisk (za graf) */
   thunderLine(): number | null {
-    const p = this.pending[0];
+    const p = this.waiting();
     return p && isFinite(p.floor) ? p.floor + this.cfg.thunderDb : null;
   }
 
+  /** predlog maske: polja, ki se pogosto spreminjajo, in polja zavrnjenih lokalnih luči (po vsaj 3 s kamere) */
+  suggestMask(): number[] {
+    if (this.frames < 90) return [];
+    const a = Array.from(this.activity);
+    const lim = Math.max(0.5, 3 * percentile(a, 0.5));
+    return a.flatMap((v, i) => (v > lim || this.rejectHits[i] > 0 ? [i] : []));
+  }
+
   // ---------- kamera ----------
-  /** cells: povprečna svetlost (0–255) celic mreže, npr. 8×6 */
+  /** cells: povprečna svetlost (0–255) polj mreže 8×6 */
   frame(t: number, cells: ArrayLike<number>) {
     this.frames++;
     const n = cells.length;
     if (!this.cellEma || this.cellEma.length !== n) {
       this.cellEma = Float32Array.from(cells);
+      this.prev = [Float32Array.from(cells)];
+      this.activity = new Float32Array(n);
       return;
     }
-    // ocena = povprečje zgornje četrtine porastov → zazna tudi blisk v delu slike
-    const deltas: number[] = new Array(n);
-    for (let i = 0; i < n; i++) deltas[i] = cells[i] - this.cellEma[i];
-    deltas.sort((a, b) => b - a);
-    const k = Math.max(1, Math.round(n / 4));
-    let score = 0;
-    for (let i = 0; i < k; i++) score += deltas[i];
-    score /= k;
-    for (let i = 0; i < n; i++) this.cellEma[i] += 0.08 * (cells[i] - this.cellEma[i]);
+    if (this.cfg.mask !== this.maskRef || this.active.length === 0) {
+      const m = new Set(this.cfg.mask);
+      this.active = Array.from({ length: n }, (_, i) => i).filter(i => !m.has(i));
+      this.maskRef = this.cfg.mask;
+    }
+    const last = this.prev[this.prev.length - 1];
+    for (let i = 0; i < n; i++) this.activity[i] += ACTIVITY_ALPHA * (Math.abs(cells[i] - last[i]) - this.activity[i]);
 
+    this.checkDecay(t, cells);
+
+    let score = 0;
+    const top: number[] = [];
+    if (this.active.length) {
+      const ema = this.cellEma;
+      const order = [...this.active].sort((a, b) => (cells[b] - ema[b]) - (cells[a] - ema[a]));
+      const k = Math.max(1, Math.round(this.active.length * this.cfg.areaFrac));
+      for (let j = 0; j < k; j++) {
+        top.push(order[j]);
+        score += cells[order[j]] - ema[order[j]];
+      }
+      score /= k;
+    }
     pushHist(this.lum, { t, s: score });
-    if (this.frames > WARMUP_FRAMES && score > this.flashThreshold()) {
-      if (t - this.lastBright > FLASH_GROUP_MS) this.flash(t, false);
+
+    if (this.frames > WARMUP_FRAMES && top.length && score > this.flashThreshold()) {
+      if (t - this.lastBright > FLASH_GROUP_MS) {
+        const ref = this.prev[0];
+        let jump = 0;
+        for (const i of top) jump += cells[i] - ref[i];
+        jump /= top.length;
+        this.addFlash(t, false, { cells: top, pre: Float32Array.from(this.cellEma), peak: score, jump });
+      }
       this.lastBright = t;
     } else {
       this.scoreNoise += 0.02 * (Math.abs(score) - this.scoreNoise);
     }
+
+    for (let i = 0; i < n; i++) this.cellEma[i] += 0.08 * (cells[i] - this.cellEma[i]);
+    this.prev.push(Float32Array.from(cells));
+    if (this.prev.length > 2) this.prev.shift();
   }
 
+  /** ročni blisk (gumb) – takoj potrjen */
   flash(t: number, manual: boolean) {
+    this.addFlash(t, manual, null);
+  }
+
+  private addFlash(t: number, manual: boolean, probe: Probe | null) {
     const before = this.aud.filter(a => a.t > t - 4000 && a.t <= t).map(a => a.db);
-    this.pending.push({ t, manual, floor: percentile(before, 0.3) });
+    const mark: Mark = { t, type: 'flash' };
+    this.pending.push({ t, manual, floor: percentile(before, 0.3), confirmed: !probe, mark, probe: probe ?? undefined });
     this.cand = null;
-    this.marks.push({ t, type: 'flash' });
+    this.marks.push(mark);
     this.lastFlashAt = t;
+  }
+
+  private checkDecay(t: number, cells: ArrayLike<number>) {
+    for (const p of [...this.pending]) {
+      const pr = p.probe;
+      if (p.confirmed || !pr) continue;
+      const ref2 = this.prev[0];
+      let cur = 0, jump = 0;
+      for (const i of pr.cells) {
+        cur += cells[i] - pr.pre[i];
+        jump += cells[i] - ref2[i];
+      }
+      cur /= pr.cells.length;
+      jump /= pr.cells.length;
+      // največji skok v 2 sličicah v oknu: blisk čez mejo sličic ali svetlejši ponovni udar
+      if (t - p.t <= SLOW_CHECK_MS) pr.jump = Math.max(pr.jump, jump);
+      pr.peak = Math.max(pr.peak, cur);
+      const fast = pr.jump >= RISE_FRAC * pr.peak;
+      if (!fast && t - p.t >= SLOW_CHECK_MS) this.drop(p, 'slow', t, cells, cur);
+      else if (cur <= DECAY_FRAC * pr.peak && fast) {
+        p.confirmed = true;
+        if (p.result) this.finish(p, p.result);
+      } else if (t - p.t > DECAY_MS) this.drop(p, 'steady', t, cells, cur);
+    }
+  }
+
+  private drop(p: Pending, why: RejectReason, t: number, cells: ArrayLike<number>, cur: number) {
+    const i = this.pending.indexOf(p);
+    if (i >= 0) this.pending.splice(i, 1);
+    p.mark.type = 'rejected';
+    this.cand = null;
+    this.reject(why, t);
+    // lokalna luč (večina slike se ni spremenila) → njena polja so kandidati za masko
+    const pr = p.probe;
+    if (pr && cur > 0) {
+      const d = this.active.map(j => cells[j] - pr.pre[j]);
+      if (percentile(d, 0.5) < 0.3 * cur) {
+        for (const j of pr.cells) if (cells[j] - pr.pre[j] > 0.5 * cur) this.rejectHits[j]++;
+      }
+    }
+  }
+
+  private reject(why: RejectReason, t: number) {
+    this.rejects[why]++;
+    this.lastReject = { t, why };
+  }
+
+  private finish(p: Pending, r: Measurement) {
+    const i = this.pending.indexOf(p);
+    if (i >= 0) this.pending.splice(i, 1);
+    this.onResult?.(r);
   }
 
   // ---------- mikrofon ----------
@@ -138,11 +302,11 @@ export class StrikeDetector {
   audio(t: number, db: number) {
     pushHist(this.aud, { t, db });
     this.expire(t);
-    if (!this.cfg.autoThunder || !this.pending.length) {
+    const p = this.waiting();
+    if (!this.cfg.autoThunder || !p) {
       this.cand = null;
       return;
     }
-    const p = this.pending[0];
     if (t < p.t + MIN_DELAY_MS) return;
     const thr = this.cfg.thunderDb;
 
@@ -162,25 +326,33 @@ export class StrikeDetector {
     }
   }
 
-  /** zaključi najstarejši čakajoči blisk; vrne false, če ga ni */
+  /** grom za najstarejši čakajoči blisk; vrne false, če ga ni */
   thunder(t: number, manual: boolean): boolean {
-    const p = this.pending.shift();
+    const p = this.waiting();
     if (!p) return false;
     const dt = (t - p.t) / 1000;
     const v = soundSpeed(this.cfg.tempC);
-    const ambiguous = this.pending.some(q => q.t < t);
+    const ambiguous = this.pending.some(q => q !== p && !q.result && q.t < t);
     this.marks.push({ t, type: 'thunder' });
     this.cand = null;
-    this.onResult?.({ at: p.t, dt, dist: dt * v, v, manual: manual || p.manual, ambiguous });
+    const r: Measurement = { at: p.t, dt, dist: dt * v, v, manual: manual || p.manual, ambiguous };
+    if (p.confirmed) this.finish(p, r);
+    else p.result = r; // izpis po potrditvi bliska
     return true;
   }
 
   /** bliski brez groma po MAX_WAIT_MS */
   expire(now: number) {
-    while (this.pending.length && now - this.pending[0].t > MAX_WAIT_MS) {
-      const p = this.pending.shift()!;
-      this.cand = null;
-      this.onResult?.({ at: p.t, manual: p.manual, none: true });
+    for (const p of [...this.pending]) {
+      if (now - p.t <= MAX_WAIT_MS) continue;
+      if (!p.confirmed) {
+        // kamera ustavljena med preizkusom – zavrzi brez zapisa
+        this.pending.splice(this.pending.indexOf(p), 1);
+      } else if (!p.result) {
+        this.pending.splice(this.pending.indexOf(p), 1);
+        this.cand = null;
+        this.onResult?.({ at: p.t, manual: p.manual, none: true });
+      }
     }
     this.marks = this.marks.filter(m => m.t > now - HIST_MS);
   }
