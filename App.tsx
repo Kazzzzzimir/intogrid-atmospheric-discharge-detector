@@ -214,9 +214,13 @@ function Main({ theme, setTheme, setLang }: { theme: Theme; setTheme: (t: Theme)
 
   // samodejno: ob odprtju, ob vklopu AVTO in nato vsakih 30 min
   const autoTempAt = autoTemp?.at ?? 0;
+  const wxUpgraded = useRef(false);
   useEffect(() => {
     if (!loaded || !cfg.tempAuto) return;
-    if (Date.now() - autoTempAt > AUTO_TEMP_REFRESH_MS) refreshTemp();
+    // osveži tudi, če shranjeni podatek še nima vlage/tlaka (prejšnja različica)
+    const upgrade = autoTemp !== null && autoTemp.rh === undefined && !wxUpgraded.current;
+    if (upgrade) wxUpgraded.current = true;
+    if (Date.now() - autoTempAt > AUTO_TEMP_REFRESH_MS || upgrade) refreshTemp();
     const id = setInterval(refreshTemp, AUTO_TEMP_REFRESH_MS);
     return () => clearInterval(id);
   }, [loaded, cfg.tempAuto, autoTempAt, refreshTemp]);
@@ -413,6 +417,21 @@ function Main({ theme, setTheme, setLang }: { theme: Theme; setTheme: (t: Theme)
           <Text style={[s.dim, flashHl && s.dark]}>{label}</Text>
           <Text style={[s.big, flashHl && s.dark]}>{big}</Text>
           <Text style={[s.dim, s.center, flashHl && s.dark]}>{sub}</Text>
+          {autoTemp && (
+            <View style={s.wxRow}>
+              {([
+                ['wxTemp', fmtTemp(autoTemp.c, i18n)],
+                ['wxRh', autoTemp.rh !== undefined ? `${Math.round(autoTemp.rh)} %` : '–'],
+                ['wxP', autoTemp.p !== undefined ? `${Math.round(autoTemp.p)} hPa` : '–'],
+                ['wxDew', autoTemp.dew !== undefined ? fmtTemp(autoTemp.dew, i18n) : '–'],
+              ] as const).map(([k, val]) => (
+                <View key={k} style={s.wxCell}>
+                  <Text style={[s.wxLabel, flashHl && s.dark]}>{t(k)}</Text>
+                  <Text style={[s.wxVal, flashHl && s.dark]}>{val}</Text>
+                </View>
+              ))}
+            </View>
+          )}
         </View>
 
         <View style={s.row}>
@@ -962,9 +981,13 @@ const makeStyles = () => StyleSheet.create({
   pillOn: { color: C.thunder, backgroundColor: C.okBg },
   pillWait: { color: C.accent, backgroundColor: C.waitBg },
   card: { backgroundColor: C.card, borderRadius: 14, padding: 12, marginBottom: 10, borderWidth: 1, borderColor: C.border },
-  readout: { alignItems: 'center', paddingVertical: 18 },
+  readout: { alignItems: 'center', paddingTop: 10, paddingBottom: 8 },
   readoutFlash: { backgroundColor: C.flashBg },
-  big: { color: C.text, fontSize: 52, fontWeight: '700', fontVariant: ['tabular-nums'], marginVertical: 2 },
+  big: { color: C.text, fontSize: 44, fontWeight: '700', fontVariant: ['tabular-nums'], marginVertical: 0 },
+  wxRow: { flexDirection: 'row', alignSelf: 'stretch', marginTop: 8, paddingTop: 6, borderTopWidth: 1, borderTopColor: C.border },
+  wxCell: { flex: 1, alignItems: 'center' },
+  wxLabel: { color: C.dim, fontSize: 11 },
+  wxVal: { color: C.text, fontSize: 14, fontWeight: '600', fontVariant: ['tabular-nums'] },
   dark: { color: '#111' },
   text: { color: C.text, fontSize: 15 },
   dim: { color: C.dim, fontSize: 14 },

@@ -1,6 +1,6 @@
 /*
  * Samodejna temperatura zraka iz javnih podatkov: Open-Meteo (brezplačno, brez ključa, ves svet),
- * trenutna temperatura 2 m nad tlemi za približno lokacijo telefona.
+ * trenutna temperatura, vlaga, tlak (na morski gladini) in rosišče za približno lokacijo telefona.
  * Lokacija se zaokroži na 0,01° (~1 km), drugih podatkov se ne pošilja.
  * Brez interneta aplikacija uporabi zadnjo shranjeno vrednost (AUTO_TEMP_KEY).
  * Napake so ključi prevodov (errLocation, errOffline, errTimeout, errNoData).
@@ -8,7 +8,8 @@
 import * as Location from 'expo-location';
 import type { I18n } from './i18n';
 
-export type AutoTemp = { c: number; at: number; lat: number; lon: number };
+/** c = temperatura °C, rh = relativna vlaga %, p = zračni tlak na morski gladini hPa, dew = rosišče °C */
+export type AutoTemp = { c: number; at: number; lat: number; lon: number; rh?: number; p?: number; dew?: number };
 
 export const AUTO_TEMP_KEY = 'strela-autotemp';
 /** osveži samodejno vsakih toliko, ms */
@@ -30,13 +31,15 @@ export async function fetchAutoTemp(): Promise<AutoTemp> {
   const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
   try {
     const r = await fetch(
-      `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m`,
+      `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,pressure_msl,dew_point_2m`,
       { signal: ctrl.signal },
     );
     if (!r.ok) throw new Error(`Open-Meteo ${r.status}`);
-    const c = (await r.json())?.current?.temperature_2m;
+    const cur = (await r.json())?.current;
+    const c = cur?.temperature_2m;
+    const num = (x: unknown) => (typeof x === 'number' && isFinite(x) ? x : undefined);
     if (typeof c !== 'number' || !isFinite(c)) throw new Error('errNoData');
-    return { c, at: Date.now(), lat, lon };
+    return { c, at: Date.now(), lat, lon, rh: num(cur.relative_humidity_2m), p: num(cur.pressure_msl), dew: num(cur.dew_point_2m) };
   } catch (e: any) {
     if (e?.name === 'AbortError') throw new Error('errTimeout');
     if (e instanceof TypeError) throw new Error('errOffline');

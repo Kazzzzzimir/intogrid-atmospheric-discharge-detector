@@ -114,6 +114,10 @@ const sl = {
   close: 'Zapri',
   removeFromLog: 'Odstrani iz dnevnika',
   thrShort: 'prag',
+  wxTemp: 'Temperatura',
+  wxRh: 'Vlaga',
+  wxP: 'Tlak',
+  wxDew: 'Rosišče',
 };
 
 export type TKey = keyof typeof sl;
@@ -229,6 +233,10 @@ const en: Record<TKey, string> = {
   close: 'Close',
   removeFromLog: 'Remove from log',
   thrShort: 'threshold',
+  wxTemp: 'Temperature',
+  wxRh: 'Humidity',
+  wxP: 'Pressure',
+  wxDew: 'Dew point',
 };
 
 const DICT: Record<Lang, Record<TKey, string>> = { sl, en };

@@ -43,6 +43,9 @@ Na grafu (zadnjih 15 s): rumeno je svetloba (prag črtkano), vijolično odklon m
 modro glasnost v pasu 20–250 Hz, rdeča črtkana črta je prag groma (bleda = tekoči prag, polna = prag,
 zamrznjen ob blisku), navpične črte so zaznani blisk (rumeno) in grom (zeleno).
 
+Na dnu okna z razdaljo so trenutna temperatura, vlaga, zračni tlak (na morski gladini) in rosišče (Open-Meteo,
+ob vsaki osvežitvi temperature).
+
 Zgoraj desno: **☀/☾** preklopi dnevno/nočno temo, **SL/EN** jezik (oboje se zapomni).
 
 **Nastavitve**: temperatura zraka **AVTO/ROČNO** (AVTO: trenutna temperatura z Open-Meteo za približno
