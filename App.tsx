@@ -20,7 +20,7 @@ import { AUTO_TEMP_KEY, AUTO_TEMP_REFRESH_MS, AUTO_TEMP_STALE_MS, fetchAutoTemp,
 import { dayKey, loadIndex, readTrace, recKey, saveIndex, writeTrace, type StrikeRecord } from './src/events';
 import { deviceLang, I18nContext, isTKey, makeI18n, useI18n, type I18n, type Lang } from './src/i18n';
 import { Sim } from './src/sim';
-import { PagerBar, SwipePager } from './src/swipe';
+import { PagerBar, recordWindowStyle, SwipePages } from './src/swipe';
 
 const APP_VERSION = '1.0.0';
 const CFG_KEY = 'strela-cfg';
@@ -169,11 +169,14 @@ function Main({ theme, setTheme, setLang }: { theme: Theme; setTheme: (t: Theme)
   const [cardW, setCardW] = useState(320);
 
   const tr = (msg: string | null) => (msg && isTKey(msg) ? t(msg) : msg ?? '');
-  const fmtD = (m: number | undefined) =>
-    m === undefined || !isFinite(m) ? '– km' : m < 1000 ? `${Math.round(m / 10) * 10} m` : `${fmt(m / 1000, m < 10000 ? 2 : 1)} km`;
+  // stalne funkcije (useCallback), da se okno dogodka ob osveževanju zaslona (100 ms) ne izriše znova
+  const fmtD = useCallback((m: number | undefined) =>
+    m === undefined || !isFinite(m) ? '– km' : m < 1000 ? `${Math.round(m / 10) * 10} m` : `${fmt(m / 1000, m < 10000 ? 2 : 1)} km`, [fmt]);
   const locale = lang === 'sl' ? 'sl-SI' : 'en-GB';
-  const clockStr = (ms: number) => new Date(ms).toLocaleTimeString(locale);
-  const dayStr = (ms: number) => new Date(ms).toLocaleDateString(locale, { weekday: 'short', day: 'numeric', month: 'numeric', year: 'numeric' });
+  const clockStr = useCallback((ms: number) => new Date(ms).toLocaleTimeString(locale), [locale]);
+  const dayStr = useCallback((ms: number) =>
+    new Date(ms).toLocaleDateString(locale, { weekday: 'short', day: 'numeric', month: 'numeric', year: 'numeric' }), [locale]);
+  const closeRec = useCallback(() => setOpenRec(null), []);
 
   // ---------- shranjevanje ----------
   useEffect(() => {
@@ -404,8 +407,8 @@ function Main({ theme, setTheme, setLang }: { theme: Theme; setTheme: (t: Theme)
   const micText = !running ? t('micIdle') : micErr ? t('micError', { msg: tr(micErr) }) : t('micOn');
   const magText = magState === 'on' ? t('magOn') : magState === 'none' ? t('magNone') : t('magIdle');
 
-  const todayRecs = records.filter(r => r.day === today && !r.hidden);
-  const listRecs = listTab === 'log' ? todayRecs : records.slice(0, archiveLimit);
+  const todayRecs = useMemo(() => records.filter(r => r.day === today && !r.hidden), [records, today]);
+  const listRecs = useMemo(() => (listTab === 'log' ? todayRecs : records.slice(0, archiveLimit)), [listTab, todayRecs, records, archiveLimit]);
   const howText = (r: StrikeRecord) => (r.manual ? t('howManual') : t('howAuto'));
 
   return (
@@ -602,49 +605,79 @@ function Main({ theme, setTheme, setLang }: { theme: Theme; setTheme: (t: Theme)
         </View>
       </Modal>
 
-      <EventModal rec={openRec} records={records} list={listRecs} onClose={() => setOpenRec(null)} onOpen={setOpenRec}
-        width={Math.min(winW, 560) - 40} fmtD={fmtD} clockStr={clockStr} dayStr={dayStr} />
+      <EventModal rec={openRec} records={records} list={listRecs} onClose={closeRec} onOpen={setOpenRec}
+        fmtD={fmtD} clockStr={clockStr} dayStr={dayStr} />
     </SafeAreaView>
   );
 }
 
 // ---------------- okno dogodka z oscilogramom ----------------
 
-function EventModal({ rec, records, list, onClose, onOpen, width, fmtD, clockStr, dayStr }: {
-  rec: StrikeRecord | null; records: StrikeRecord[]; list: StrikeRecord[]; onClose: () => void; onOpen: (r: StrikeRecord) => void; width: number;
+type EventProps = {
+  records: StrikeRecord[]; onClose: () => void; onOpen: (r: StrikeRecord) => void;
   fmtD: (m?: number) => string; clockStr: (ms: number) => string; dayStr: (ms: number) => string;
+};
+
+const EventModal = React.memo(function EventModal({ rec, list, ...rest }: EventProps & { rec: StrikeRecord | null; list: StrikeRecord[] }) {
+  const { t } = useI18n();
+  const { height: winH } = useWindowDimensions();
+  if (!rec) return null;
+  // listanje s potegom levo/desno po zapisih v vrstnem redu seznama (poteg levo = naslednji);
+  // dogodek, ki ga v seznamu ni (npr. odprt med »drugimi dogodki«), se prikaže sam
+  const idx = list.findIndex(r => r.key === rec.key);
+  const pages = idx >= 0 ? list : [rec];
+
+  return (
+    <Modal visible transparent animationType="fade" onRequestClose={rest.onClose} supportedOrientations={['portrait', 'landscape']}>
+      <View style={[s.modalBack, { padding: 16 }]}>
+        <Pressable style={StyleSheet.absoluteFill} onPress={rest.onClose} />
+        {/* okno je vedno enako veliko (skupno vsem Intogrid aplikacijam); »Zapri« je vedno spodaj */}
+        <View style={[s.modalCard, recordWindowStyle(winH)]}>
+          <SwipePages
+            key={idx >= 0 ? 'list' : rec.key}
+            items={pages}
+            index={Math.max(idx, 0)}
+            onIndex={i => rest.onOpen(pages[i])}
+            keyOf={r => r.key}
+            renderPage={(r, i, pageW) => (
+              <EventPage {...rest} rec={r} width={pageW} index={idx >= 0 ? i : -1} count={pages.length}
+                onPrev={idx >= 0 && i > 0 ? () => rest.onOpen(pages[i - 1]) : undefined}
+                onNext={idx >= 0 && i < pages.length - 1 ? () => rest.onOpen(pages[i + 1]) : undefined} />
+            )}
+          />
+          <View style={s.mt} />
+          <Btn onPress={rest.onClose} label={t('close')} />
+        </View>
+      </View>
+    </Modal>
+  );
+});
+
+/** ena stran okna dogodka; oscilogram naloži sama */
+function EventPage({ rec, records, onOpen, width, fmtD, clockStr, dayStr, index, count, onPrev, onNext }: EventProps & {
+  rec: StrikeRecord; width: number; index: number; count: number; onPrev?: () => void; onNext?: () => void;
 }) {
   const i18n = useI18n();
   const { t, fmt } = i18n;
-  const [trace, setTrace] = useState<Trace | null | 'loading'>(null);
-  const key = rec?.key;
-  const hasTrace = rec?.hasTrace;
+  const [trace, setTrace] = useState<Trace | null | 'loading'>(rec.hasTrace ? 'loading' : null);
+  const { key, hasTrace } = rec;
   useEffect(() => {
-    if (!key) return;
-    if (!hasTrace) { setTrace(null); return; }
-    setTrace('loading');
-    readTrace(key).then(setTrace);
+    if (!hasTrace) return;
+    let alive = true;
+    readTrace(key).then(v => { if (alive) setTrace(v); });
+    return () => { alive = false; };
   }, [key, hasTrace]);
-  if (!rec) return null;
 
   const tr = trace && trace !== 'loading' ? trace : null;
   const tEnd = tr ? Math.max(...tr.aud.map(a => a[0]), 0) : (rec.dt ?? 0) + 3;
   const others = records.filter(r => r.key !== rec.key && (r.at - rec.at) / 1000 >= -2 && (r.at - rec.at) / 1000 <= tEnd);
-  // listanje s potegom levo/desno po zapisih v vrstnem redu seznama (poteg levo = naslednji)
-  const idx = list.findIndex(r => r.key === rec.key);
-  const goPrev = idx > 0 ? () => onOpen(list[idx - 1]) : undefined;
-  const goNext = idx >= 0 && idx < list.length - 1 ? () => onOpen(list[idx + 1]) : undefined;
 
   return (
-    <Modal visible transparent animationType="fade" onRequestClose={onClose} supportedOrientations={['portrait', 'landscape']}>
-      <View style={s.modalBack}>
-        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
-        <SwipePager style={s.modalCard} onPrev={goPrev} onNext={goNext}>
-          {/* brez navpičnega odboja: okno se premika le levo-desno */}
-          <ScrollView showsVerticalScrollIndicator bounces={false} alwaysBounceVertical={false} overScrollMode="never">
+          // brez navpičnega odboja: stran se premika le levo-desno
+          <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator bounces={false} alwaysBounceVertical={false} overScrollMode="never">
             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
               <Text style={s.h2}>{rec.none ? t('eventNone') : t('eventTitle')}</Text>
-              <PagerBar index={idx} count={list.length} onPrev={goPrev} onNext={goNext} color={C.text} dim={C.dim} />
+              <PagerBar index={index} count={count} onPrev={onPrev} onNext={onNext} color={C.text} dim={C.dim} />
             </View>
             <Text style={[s.dim, s.small]}>{dayStr(rec.at)} · {clockStr(rec.at)}</Text>
             {!rec.none && (
@@ -689,12 +722,8 @@ function EventModal({ rec, records, list, onClose, onOpen, width, fmtD, clockStr
                 ))}
               </>
             )}
-            <View style={s.mt} />
-            <Btn onPress={onClose} label={t('close')} />
+            <View style={{ height: 8 }} />
           </ScrollView>
-        </SwipePager>
-      </View>
-    </Modal>
   );
 }
 
