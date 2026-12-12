@@ -457,10 +457,10 @@ function Main({ theme, setTheme, setLang }: { theme: Theme; setTheme: (t: Theme)
           <LiveChart det={det} now={now} cfg={cfg} showMag={cfg.magOn} />
           <View style={s.legend}>
             <Text style={[s.small, { color: C.accent }]}>{t('legLight')}</Text>
-            {cfg.magOn && <Text style={[s.small, { color: C.mag }]}>{t('legMag')}</Text>}
             <Text style={[s.small, { color: C.audio }]}>{t('legSound')}</Text>
             <Text style={[s.small, { color: C.alarm }]}>{t('legThr')}</Text>
             <Text style={[s.small, { color: C.thunder }]}>{t('legThunder')}</Text>
+            {cfg.magOn && <Text style={[s.small, { color: C.mag }]}>{t('legMag')}</Text>}
           </View>
         </View>
 
