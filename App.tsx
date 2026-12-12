@@ -20,6 +20,7 @@ import { AUTO_TEMP_KEY, AUTO_TEMP_REFRESH_MS, AUTO_TEMP_STALE_MS, fetchAutoTemp,
 import { dayKey, loadIndex, readTrace, recKey, saveIndex, writeTrace, type StrikeRecord } from './src/events';
 import { deviceLang, I18nContext, isTKey, makeI18n, useI18n, type I18n, type Lang } from './src/i18n';
 import { Sim } from './src/sim';
+import { PagerBar, SwipePager } from './src/swipe';
 
 const APP_VERSION = '1.0.0';
 const CFG_KEY = 'strela-cfg';
@@ -149,6 +150,8 @@ function Main({ theme, setTheme, setLang }: { theme: Theme; setTheme: (t: Theme)
   const [tempErr, setTempErr] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
   const [cam, setCam] = useState<CamState>({ state: 'off' });
+  /** varnostno opozorilo ob vsakem zagonu (meritev medtem že teče) */
+  const [showSafety, setShowSafety] = useState(true);
   const [micErr, setMicErr] = useState<string | null>(null);
   const [magState, setMagState] = useState<'off' | 'on' | 'none'>('off');
   const [records, setRecords] = useState<StrikeRecord[]>([]);
@@ -342,6 +345,16 @@ function Main({ theme, setTheme, setLang }: { theme: Theme; setTheme: (t: Theme)
     setRunning(false);
   };
 
+  // meritev se začne sama ob zagonu aplikacije (ko so nastavitve naložene)
+  const startRef = useRef(start);
+  startRef.current = start;
+  const autoStarted = useRef(false);
+  useEffect(() => {
+    if (!loaded || autoStarted.current) return;
+    autoStarted.current = true;
+    startRef.current();
+  }, [loaded]);
+
   // ---------- maska ----------
   const toggleCell = (i: number) =>
     setCfg(c => ({ ...c, mask: c.mask.includes(i) ? c.mask.filter(x => x !== i) : [...c.mask, i].sort((a, b) => a - b) }));
@@ -368,7 +381,7 @@ function Main({ theme, setTheme, setLang }: { theme: Theme; setTheme: (t: Theme)
     tempSub = t('tempOpenMeteo', { age: fmtAge(age, i18n) }) + (age > AUTO_TEMP_STALE_MS ? t('tempStale') : '') + (tempErr ? ` · ${tr(tempErr)}` : '');
   } else tempSub = tempBusy ? t('fetching') : t('tempNone', { err: tempErr ? ` (${tr(tempErr)})` : '', t: fmtTemp(cfg.tempC, i18n) });
   const rej = det.lastReject && now - det.lastReject.t < REJECT_SHOW_MS ? det.lastReject : null;
-  let label = t('lastDist'), big = '– km', sub = notice ?? t('startHint');
+  let label = t('lastDist'), big = '– km', sub = notice ?? t(running ? 'aimHint' : 'startHint');
   if (p) {
     const dt = (now - p.t) / 1000;
     label = p.confirmed ? t('flashWaiting') : t('flashProbe');
@@ -563,13 +576,33 @@ function Main({ theme, setTheme, setLang }: { theme: Theme; setTheme: (t: Theme)
           )}
         </View>
 
+        <Pressable onPress={() => setShowSafety(true)} style={({ pressed }) => [s.safetyLink, pressed && s.pressed]}>
+          <Text style={s.safetyLinkText}>{t('safetyTitle')}</Text>
+        </Pressable>
         <Text style={[s.dim, s.small, s.hint]}>
           {t('hint')}
           {'\n'}{t('version', { v: APP_VERSION })}
         </Text>
       </ScrollView>
 
-      <EventModal rec={openRec} records={records} onClose={() => setOpenRec(null)} onOpen={setOpenRec}
+      <Modal visible={showSafety} transparent animationType="fade" onRequestClose={() => setShowSafety(false)}
+        supportedOrientations={['portrait', 'landscape']}>
+        <View style={s.modalBack}>
+          <View style={s.modalCard}>
+            <ScrollView>
+              <Text style={[s.h2, { color: C.alarm }]}>{t('safetyTitle')}</Text>
+              {(['safety1', 'safety2', 'safety3', 'safety4', 'safety5'] as const).map(k => (
+                <Text key={k} style={[s.text, s.safetyItem]}>• {t(k)}</Text>
+              ))}
+              <Text style={[s.dim, s.small, s.safetyItem]}>{t('safetyNote')}</Text>
+              <View style={s.mt} />
+              <Btn style={s.btnStart} strong onPress={() => setShowSafety(false)} label={t('safetyOk')} />
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+      <EventModal rec={openRec} records={records} list={listRecs} onClose={() => setOpenRec(null)} onOpen={setOpenRec}
         width={Math.min(winW, 560) - 40} fmtD={fmtD} clockStr={clockStr} dayStr={dayStr} />
     </SafeAreaView>
   );
@@ -577,8 +610,8 @@ function Main({ theme, setTheme, setLang }: { theme: Theme; setTheme: (t: Theme)
 
 // ---------------- okno dogodka z oscilogramom ----------------
 
-function EventModal({ rec, records, onClose, onOpen, width, fmtD, clockStr, dayStr }: {
-  rec: StrikeRecord | null; records: StrikeRecord[]; onClose: () => void; onOpen: (r: StrikeRecord) => void; width: number;
+function EventModal({ rec, records, list, onClose, onOpen, width, fmtD, clockStr, dayStr }: {
+  rec: StrikeRecord | null; records: StrikeRecord[]; list: StrikeRecord[]; onClose: () => void; onOpen: (r: StrikeRecord) => void; width: number;
   fmtD: (m?: number) => string; clockStr: (ms: number) => string; dayStr: (ms: number) => string;
 }) {
   const i18n = useI18n();
@@ -597,14 +630,22 @@ function EventModal({ rec, records, onClose, onOpen, width, fmtD, clockStr, dayS
   const tr = trace && trace !== 'loading' ? trace : null;
   const tEnd = tr ? Math.max(...tr.aud.map(a => a[0]), 0) : (rec.dt ?? 0) + 3;
   const others = records.filter(r => r.key !== rec.key && (r.at - rec.at) / 1000 >= -2 && (r.at - rec.at) / 1000 <= tEnd);
+  // listanje s potegom levo/desno po zapisih v vrstnem redu seznama (poteg levo = naslednji)
+  const idx = list.findIndex(r => r.key === rec.key);
+  const goPrev = idx > 0 ? () => onOpen(list[idx - 1]) : undefined;
+  const goNext = idx >= 0 && idx < list.length - 1 ? () => onOpen(list[idx + 1]) : undefined;
 
   return (
     <Modal visible transparent animationType="fade" onRequestClose={onClose} supportedOrientations={['portrait', 'landscape']}>
       <View style={s.modalBack}>
         <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
-        <View style={s.modalCard}>
-          <ScrollView showsVerticalScrollIndicator>
-            <Text style={s.h2}>{rec.none ? t('eventNone') : t('eventTitle')}</Text>
+        <SwipePager style={s.modalCard} onPrev={goPrev} onNext={goNext}>
+          {/* brez navpičnega odboja: okno se premika le levo-desno */}
+          <ScrollView showsVerticalScrollIndicator bounces={false} alwaysBounceVertical={false} overScrollMode="never">
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+              <Text style={s.h2}>{rec.none ? t('eventNone') : t('eventTitle')}</Text>
+              <PagerBar index={idx} count={list.length} onPrev={goPrev} onNext={goNext} color={C.text} dim={C.dim} />
+            </View>
             <Text style={[s.dim, s.small]}>{dayStr(rec.at)} · {clockStr(rec.at)}</Text>
             {!rec.none && (
               <View style={s.metrics}>
@@ -651,7 +692,7 @@ function EventModal({ rec, records, onClose, onOpen, width, fmtD, clockStr, dayS
             <View style={s.mt} />
             <Btn onPress={onClose} label={t('close')} />
           </ScrollView>
-        </View>
+        </SwipePager>
       </View>
     </Modal>
   );
@@ -1036,6 +1077,9 @@ const makeStyles = () => StyleSheet.create({
   delBtn: { paddingHorizontal: 6, paddingVertical: 2 },
   delText: { color: C.dim, fontSize: 16 },
   hint: { marginTop: 6, lineHeight: 18 },
+  safetyLink: { alignSelf: 'flex-start', paddingVertical: 6 },
+  safetyLinkText: { color: C.alarm, fontSize: 14, fontWeight: '600' },
+  safetyItem: { marginTop: 10, lineHeight: 21 },
   modalBack: { flex: 1, backgroundColor: 'rgba(0,0,0,0.55)', alignItems: 'center', justifyContent: 'center', padding: 16 },
   modalCard: { backgroundColor: C.card, borderRadius: 16, padding: 16, maxHeight: '92%', width: '100%', maxWidth: 560, borderWidth: 1, borderColor: C.border },
   metrics: { flexDirection: 'row', flexWrap: 'wrap', gap: 14, marginTop: 12 },

@@ -32,7 +32,9 @@ QR kodo skeniraj s kamero iPhona (odpre se v Expo Go). Če se ne poveže: `npx e
 ## Uporaba
 
 1. Telefon postavi tako, da **miruje** (npr. naslonjen na okno), z zadnjo kamero proti nebu, kjer se bliska.
-2. Tapni **Začni** in dovoli dostop do kamere in mikrofona. Zaslon ostane prižgan.
+2. Meritev se začne sama ob odprtju aplikacije (dovoli dostop do kamere in mikrofona); čez zaslon se pokaže
+   **varnostno opozorilo** za ravnanje med nevihto (zapreš ga z »Razumem«, znova ga odpreš s povezavo
+   »⚠ Varnost med nevihto« na dnu). **Ustavi**/**Začni** meritev ustavi ali znova zažene. Zaslon ostane prižgan.
    - Zgoraj levo v grafu je slika kamere, ob njej stanje senzorjev (● = deluje).
 3. Ob blisku zaslon za trenutek posvetli, napis pa kaže »Blisk zaznan – čakam na grom …« in sproti
    narašča razdalja (Δt). Ko se zasliši grom, se izpiše izmerjena razdalja in shrani v **Dnevnik**.

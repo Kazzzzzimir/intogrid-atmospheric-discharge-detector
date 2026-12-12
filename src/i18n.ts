@@ -11,6 +11,7 @@ const sl = {
   stWaiting: 'čaka grom',
   lastDist: 'Zadnja razdalja',
   startHint: 'Tapni »Začni« in usmeri kamero v nebo.',
+  aimHint: 'Meritev teče – usmeri kamero v nebo.',
   flashWaiting: 'Blisk zaznan – čakam na grom …',
   flashProbe: 'Blisk? Preverjam, ali ugasne …',
   nWaiting: ' · v čakanju {n} bliski',
@@ -118,6 +119,14 @@ const sl = {
   wxRh: 'Vlaga',
   wxP: 'Tlak',
   wxDew: 'Rosišče',
+  safetyTitle: '⚠ Varnost med nevihto',
+  safety1: 'Če slišiš grom, si dovolj blizu, da te strela lahko zadene – tudi pri razdalji 10–15 km in še preden začne deževati.',
+  safety2: 'Med nevihto bodi v zaprti zgradbi ali v avtu s kovinsko streho. Na prostem ne uporabljaj telefona; izogibaj se odprtim površinam, vrhovom, osamljenim drevesom, vodi in kovinskim ograjam.',
+  safety3: 'Telefon lahko postaviš na okensko polico, sam pa se drži stran od oken, vrat, balkona, vodovoda in naprav, priključenih na omrežje.',
+  safety4: 'Pravilo 30/30: če je med bliskom in gromom manj kot 30 s (~10 km), takoj poišči zavetje. Ven pojdi šele 30 minut po zadnjem gromu.',
+  safety5: 'Če je kdo zadet, takoj pokliči 112 in začni oživljanje – ponesrečenec ni pod napetostjo.',
+  safetyNote: 'Aplikacija je merilni pripomoček, ne sistem za opozarjanje. Izmerjena razdalja je ocena – za svojo varnost se ne zanašaj nanjo.',
+  safetyOk: 'Razumem',
 };
 
 export type TKey = keyof typeof sl;
@@ -130,6 +139,7 @@ const en: Record<TKey, string> = {
   stWaiting: 'awaiting thunder',
   lastDist: 'Last distance',
   startHint: 'Tap “Start” and point the camera at the sky.',
+  aimHint: 'Measuring – point the camera at the sky.',
   flashWaiting: 'Flash detected – waiting for thunder …',
   flashProbe: 'Flash? Checking that it fades …',
   nWaiting: ' · {n} flashes waiting',
@@ -237,6 +247,14 @@ const en: Record<TKey, string> = {
   wxRh: 'Humidity',
   wxP: 'Pressure',
   wxDew: 'Dew point',
+  safetyTitle: '⚠ Thunderstorm safety',
+  safety1: 'If you can hear thunder, you are close enough to be struck by lightning – even 10–15 km away and before the rain starts.',
+  safety2: 'During a storm stay inside a closed building or a car with a metal roof. Do not use the phone outdoors; avoid open areas, hilltops, isolated trees, water and metal fences.',
+  safety3: 'You may place the phone on a window sill, but keep yourself away from windows, doors, balconies, plumbing and mains-connected appliances.',
+  safety4: '30/30 rule: if the time between flash and thunder is under 30 s (~10 km), seek shelter immediately. Go out only 30 minutes after the last thunder.',
+  safety5: 'If someone is struck, call 112 at once and start CPR – the victim carries no electric charge.',
+  safetyNote: 'This app is a measuring aid, not a warning system. The measured distance is an estimate – do not rely on it for your safety.',
+  safetyOk: 'I understand',
 };
 
 const DICT: Record<Lang, Record<TKey, string>> = { sl, en };
