@@ -5,13 +5,14 @@
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "dark",
+    "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": true,
       "runtimeVersion": "exposdk:58.0.0",
       "infoPlist": {
         "NSCameraUsageDescription": "Kamera zaznava blisk strele.",
-        "NSMicrophoneUsageDescription": "Mikrofon zaznava grom."
+        "NSMicrophoneUsageDescription": "Mikrofon zaznava grom.",
+        "NSLocationWhenInUseUsageDescription": "PribliĹľna lokacija za trenutno temperaturo zraka (hitrost zvoka)."
       }
     },
     "android": {
@@ -26,6 +27,7 @@
         "android.permission.CAMERA",
         "android.permission.RECORD_AUDIO",
         "android.permission.MODIFY_AUDIO_SETTINGS",
+        "android.permission.ACCESS_COARSE_LOCATION",
         "android.permission.FOREGROUND_SERVICE",
         "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"
       ],
@@ -42,6 +44,12 @@
         "expo-audio",
         {
           "microphonePermission": "Mikrofon zaznava grom."
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "PribliĹľna lokacija za trenutno temperaturo zraka (hitrost zvoka)."
         }
       ]
     ],

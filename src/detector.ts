@@ -75,6 +75,64 @@ export type LogEntry = Measurement | Missed;
 export type RejectReason = 'slow' | 'steady';
 export type Mark = { t: number; type: 'flash' | 'thunder' | 'rejected' };
 
+/** oscilogram dogodka; časi v s glede na blisk */
+export type Trace = {
+  /** svetloba: [t, porast nad osnovo] */
+  lum: [number, number][];
+  /** zvok 20–250 Hz: [t, dB] (zmanjšano, vrhovi ohranjeni) */
+  aud: [number, number][];
+  /** zvok okoli začetka groma v polni ločljivosti (10 ms) */
+  onset: [number, number][];
+  thunderT: number | null;
+  /** šum pred bliskom, dB */
+  floor: number | null;
+  flashThr: number;
+  thunderDb: number;
+  /** magnetometer (eksperimentalno): [t, odklon |B| od drsečega povprečja, µT]; prazno, če ni senzorja */
+  mag: [number, number][];
+  /** največji |odklon| od −0,2 do +0,3 s okoli bliska, µT */
+  magPeak: number | null;
+  /** šum magnetometra pred bliskom (RMS od −2 do −0,2 s), µT */
+  magNoise: number | null;
+};
+/** oscilogram: koliko pred bliskom in po gromu, ms */
+export const TRACE_PRE_MS = 2000;
+export const TRACE_POST_MS = 3000;
+/** okno okoli začetka groma v polni ločljivosti, ms (na vsako stran) */
+export const ONSET_WIN_MS = 1500;
+const TRACE_MAX_LUM = 400;
+const TRACE_MAX_AUD = 800;
+const TRACE_MAX_MAG = 600;
+/** časovna konstanta drsečega povprečja |B|, ms */
+const MAG_BASE_MS = 2000;
+
+type Rec = {
+  at: number;
+  lum: [number, number][];
+  aud: [number, number][];
+  mag: [number, number][];
+  until: number;
+  thunderT: number | null;
+  floor: number;
+  flashThr: number;
+  thunderDb: number;
+};
+
+/** zmanjša število točk na največ max, v vsakem predalu ohrani največjo vrednost */
+function decimate(pts: [number, number][], max: number, abs = false): [number, number][] {
+  if (pts.length <= max) return pts;
+  const out: [number, number][] = [];
+  const step = pts.length / max;
+  const val = abs ? (p: [number, number]) => Math.abs(p[1]) : (p: [number, number]) => p[1];
+  for (let i = 0; i < max; i++) {
+    const a = Math.floor(i * step), b = Math.max(a + 1, Math.floor((i + 1) * step));
+    let best = pts[a];
+    for (let j = a + 1; j < b && j < pts.length; j++) if (val(pts[j]) > val(best)) best = pts[j];
+    out.push(best);
+  }
+  return out;
+}
+
 type Pending = {
   t: number;
   manual: boolean;
@@ -86,6 +144,7 @@ type Pending = {
   /** samodejni blisk na preizkusu */
   probe?: Probe;
   mark: Mark;
+  rec: Rec;
 };
 type Probe = {
   /** polja, ki so se posvetlila */
@@ -112,6 +171,8 @@ export class StrikeDetector {
   cfg: DetectorConfig;
   lum: { t: number; s: number }[] = [];
   aud: { t: number; db: number }[] = [];
+  /** magnetometer: odklon |B| od drsečega povprečja, µT */
+  mag: { t: number; b: number }[] = [];
   marks: Mark[] = [];
   pending: Pending[] = [];
   scoreNoise = 2;
@@ -124,7 +185,12 @@ export class StrikeDetector {
   /** kolikokrat je bilo polje del zavrnjene lokalne luči (za predlog maske) */
   rejectHits: Float32Array = new Float32Array(GRID_CELLS);
   onResult: ((e: LogEntry) => void) | null = null;
+  /** oscilogram dogodka (at = čas bliska kot v LogEntry), pride TRACE_POST_MS po gromu */
+  onTrace: ((at: number, trace: Trace) => void) | null = null;
 
+  private recs: Rec[] = [];
+  private magBase: [number, number, number] | null = null;
+  private magLastT = 0;
   private cellEma: Float32Array | null = null;
   private prev: Float32Array[] = [];
   private frames = 0;
@@ -146,6 +212,8 @@ export class StrikeDetector {
     this.cand = null;
     this.lum = [];
     this.aud = [];
+    this.mag = [];
+    this.magBase = null;
     this.activity = new Float32Array(GRID_CELLS);
     this.rejectHits = new Float32Array(GRID_CELLS);
     this.rejects = { slow: 0, steady: 0 };
@@ -165,10 +233,16 @@ export class StrikeDetector {
     return this.pending.find(p => !p.result);
   }
 
-  /** prag groma za čakajoči blisk (za graf) */
-  thunderLine(): number | null {
+  /**
+   * prag groma za graf: med čakanjem na grom zamrznjen na šum pred bliskom (waiting = true),
+   * sicer tekoči prag (šum zadnjih 4 s + prag), da je viden ves čas
+   */
+  thunderLine(): { db: number; waiting: boolean } | null {
     const p = this.waiting();
-    return p && isFinite(p.floor) ? p.floor + this.cfg.thunderDb : null;
+    if (p && isFinite(p.floor)) return { db: p.floor + this.cfg.thunderDb, waiting: true };
+    const last = this.aud.length ? this.aud[this.aud.length - 1].t : 0;
+    const floor = percentile(this.aud.filter(a => a.t > last - 4000).map(a => a.db), 0.3);
+    return isFinite(floor) ? { db: floor + this.cfg.thunderDb, waiting: false } : null;
   }
 
   /** predlog maske: polja, ki se pogosto spreminjajo, in polja zavrnjenih lokalnih luči (po vsaj 3 s kamere) */
@@ -213,6 +287,8 @@ export class StrikeDetector {
       score /= k;
     }
     pushHist(this.lum, { t, s: score });
+    for (const r of this.recs) if (t <= r.until) r.lum.push([t, score]);
+    this.tickRecs(t);
 
     if (this.frames > WARMUP_FRAMES && top.length && score > this.flashThreshold()) {
       if (t - this.lastBright > FLASH_GROUP_MS) {
@@ -240,7 +316,16 @@ export class StrikeDetector {
   private addFlash(t: number, manual: boolean, probe: Probe | null) {
     const before = this.aud.filter(a => a.t > t - 4000 && a.t <= t).map(a => a.db);
     const mark: Mark = { t, type: 'flash' };
-    this.pending.push({ t, manual, floor: percentile(before, 0.3), confirmed: !probe, mark, probe: probe ?? undefined });
+    const floor = percentile(before, 0.3);
+    const rec: Rec = {
+      at: t, until: Infinity, thunderT: null, floor,
+      flashThr: this.flashThreshold(), thunderDb: this.cfg.thunderDb,
+      lum: this.lum.filter(l => l.t >= t - TRACE_PRE_MS).map(l => [l.t, l.s]),
+      aud: this.aud.filter(a => a.t >= t - TRACE_PRE_MS).map(a => [a.t, a.db]),
+      mag: this.mag.filter(a => a.t >= t - TRACE_PRE_MS).map(a => [a.t, a.b]),
+    };
+    this.recs.push(rec);
+    this.pending.push({ t, manual, floor, confirmed: !probe, mark, probe: probe ?? undefined, rec });
     this.cand = null;
     this.marks.push(mark);
     this.lastFlashAt = t;
@@ -274,6 +359,7 @@ export class StrikeDetector {
     const i = this.pending.indexOf(p);
     if (i >= 0) this.pending.splice(i, 1);
     p.mark.type = 'rejected';
+    this.recs = this.recs.filter(r => r !== p.rec); // zavrnjen blisk se ne shrani
     this.cand = null;
     this.reject(why, t);
     // lokalna luč (večina slike se ni spremenila) → njena polja so kandidati za masko
@@ -297,10 +383,34 @@ export class StrikeDetector {
     this.onResult?.(r);
   }
 
+  // ---------- magnetometer (eksperimentalno) ----------
+  /**
+   * en vzorec magnetometra (µT); shrani se velikost odklona vektorja B od drsečega povprečja (~2 s)
+   * po vseh treh oseh – tako je zaznan tudi odklon pravokotno na Zemljino polje (ta |B| skoraj ne spremeni)
+   */
+  magnetic(t: number, x: number, y: number, z: number) {
+    if (!isFinite(x) || !isFinite(y) || !isFinite(z)) return;
+    const base = this.magBase;
+    if (base === null || t - this.magLastT > 1000) {
+      this.magBase = [x, y, z];
+    } else {
+      const k = 1 - Math.exp(-(t - this.magLastT) / MAG_BASE_MS);
+      base[0] += k * (x - base[0]);
+      base[1] += k * (y - base[1]);
+      base[2] += k * (z - base[2]);
+    }
+    this.magLastT = t;
+    const bb = this.magBase!;
+    const b = Math.hypot(x - bb[0], y - bb[1], z - bb[2]);
+    pushHist(this.mag, { t, b });
+    for (const r of this.recs) if (t <= r.until) r.mag.push([t, b]);
+  }
+
   // ---------- mikrofon ----------
   /** en 10-ms blok: t = sredina bloka, db = 20·log10(RMS) v pasu 20–250 Hz */
   audio(t: number, db: number) {
     pushHist(this.aud, { t, db });
+    for (const r of this.recs) if (t <= r.until) r.aud.push([t, db]);
     this.expire(t);
     const p = this.waiting();
     if (!this.cfg.autoThunder || !p) {
@@ -335,6 +445,8 @@ export class StrikeDetector {
     const ambiguous = this.pending.some(q => q !== p && !q.result && q.t < t);
     this.marks.push({ t, type: 'thunder' });
     this.cand = null;
+    p.rec.thunderT = t;
+    p.rec.until = t + TRACE_POST_MS;
     const r: Measurement = { at: p.t, dt, dist: dt * v, v, manual: manual || p.manual, ambiguous };
     if (p.confirmed) this.finish(p, r);
     else p.result = r; // izpis po potrditvi bliska
@@ -348,13 +460,47 @@ export class StrikeDetector {
       if (!p.confirmed) {
         // kamera ustavljena med preizkusom – zavrzi brez zapisa
         this.pending.splice(this.pending.indexOf(p), 1);
+        this.recs = this.recs.filter(r => r !== p.rec);
       } else if (!p.result) {
         this.pending.splice(this.pending.indexOf(p), 1);
         this.cand = null;
         this.onResult?.({ at: p.t, manual: p.manual, none: true });
+        p.rec.until = now;
       }
     }
     this.marks = this.marks.filter(m => m.t > now - HIST_MS);
+    this.tickRecs(now);
+  }
+
+  /** zaključi oscilograme, katerih okno je mimo (kliče se tudi iz osveževanja zaslona) */
+  private tickRecs(now: number) {
+    for (const r of [...this.recs]) if (now > r.until) this.finishRec(r);
+  }
+
+  private finishRec(r: Rec) {
+    this.recs = this.recs.filter(x => x !== r);
+    const rel = (t: number) => Math.round((t - r.at) / 10) / 100;
+    const r1 = (v: number) => Math.round(v * 10) / 10;
+    const onset = r.thunderT === null ? [] : r.aud
+      .filter(([t]) => Math.abs(t - r.thunderT!) <= ONSET_WIN_MS)
+      .map(([t, db]): [number, number] => [Math.round(t - r.at) / 1000, r1(db)]);
+    const r3 = (v: number) => Math.round(v * 1000) / 1000;
+    const near = r.mag.filter(([t]) => t >= r.at - 200 && t <= r.at + 300).map(([, b]) => Math.abs(b));
+    const pre = r.mag.filter(([t]) => t >= r.at - 2000 && t < r.at - 200).map(([, b]) => b * b);
+    const magPeak = near.length ? r3(Math.max(...near)) : null;
+    const magNoise = pre.length ? r3(Math.sqrt(pre.reduce((s, v) => s + v, 0) / pre.length)) : null;
+    this.onTrace?.(r.at, {
+      lum: decimate(r.lum, TRACE_MAX_LUM).map(([t, v]) => [rel(t), r1(v)]),
+      aud: decimate(r.aud, TRACE_MAX_AUD).map(([t, v]) => [rel(t), r1(v)]),
+      onset,
+      thunderT: r.thunderT === null ? null : Math.round(r.thunderT - r.at) / 1000,
+      floor: isFinite(r.floor) ? r1(r.floor) : null,
+      flashThr: r1(r.flashThr),
+      thunderDb: r.thunderDb,
+      mag: decimate(r.mag, TRACE_MAX_MAG, true).map(([t, v]) => [rel(t), r3(v)]),
+      magPeak,
+      magNoise,
+    });
   }
 }
 

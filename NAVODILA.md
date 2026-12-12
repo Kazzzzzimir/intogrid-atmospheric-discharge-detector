@@ -39,12 +39,29 @@ QR kodo skeniraj s kamero iPhona (odpre se v Expo Go). Če se ne poveže: `npx e
 4. Ročna gumba: **⚡ Blisk** in **🔊 Grom** delujeta kot štoparica, npr. če kamera ne vidi bliska
    (podnevi, za oblaki) ali je preveč vetra za samodejno zaznavo groma.
 
-Na grafu (zadnjih 15 s): rumeno je svetloba (prag črtkano), modro glasnost v pasu 20–250 Hz,
-rdeča črtkana črta je prag groma za čakajoči blisk, navpične črte so zaznani blisk (rumeno) in grom (zeleno).
+Na grafu (zadnjih 15 s): rumeno je svetloba (prag črtkano), vijolično odklon magnetnega polja,
+modro glasnost v pasu 20–250 Hz, rdeča črtkana črta je prag groma (bleda = tekoči prag, polna = prag,
+zamrznjen ob blisku), navpične črte so zaznani blisk (rumeno) in grom (zeleno).
 
-**Nastavitve**: temperatura zraka (za hitrost zvoka), prag bliska (manj = občutljiveje), del slike, ki
-mora posvetliti (⅛, ¼, ½ – večje = manj lažnih zaznav od posameznih luči), prag groma
-(dB nad šumom pred bliskom), samodejni grom vklop/izklop.
+Zgoraj desno: **☀/☾** preklopi dnevno/nočno temo, **SL/EN** jezik (oboje se zapomni).
+
+**Nastavitve**: temperatura zraka **AVTO/ROČNO** (AVTO: trenutna temperatura z Open-Meteo za približno
+lokacijo, osveži se vsakih 30 min; brez interneta ostane zadnja vrednost), prag bliska (manj = občutljiveje),
+del slike, ki mora posvetliti (⅛, ¼, ½ – večje = manj lažnih zaznav od posameznih luči), prag groma
+(dB nad šumom pred bliskom), samodejni grom, magnetometer (eksperimentalno).
+
+### Dnevnik in arhiv
+
+Vsak dan se začne nov **Dnevnik** (samo današnji dogodki; ✕ odstrani dogodek iz dnevnika). **Arhiv** trajno
+hrani vse dogodke, razvrščene po dnevih. Tap na dogodek odpre okno z razdaljo, zamikom, hitrostjo zvoka in
+**oscilogramom** (svetloba, magnetno polje, zvok od 2 s pred bliskom do 3 s po gromu, s pragovi) ter
+povečavo začetka groma. Oscilogrami so shranjeni v datotekah v telefonu.
+
+### Magnetometer (eksperimentalno)
+
+Beleži odklon magnetnega polja (vektor, vse tri osi) od drsečega povprečja. Ob vsakem blisku se zapiše
+največji odklon od 0,2 s pred do 0,3 s po blisku in šum pred bliskom; če je odklon > 4× šum, je dogodek označen z ⚡B.
+Telefonski magnetometer (~100 Hz) zazna strelo realno le na razdalji do nekaj sto metrov – meritev je poskusna.
 
 ### Okoliška svetila (avtomobili, ulične luči, okna)
 
@@ -82,7 +99,9 @@ Najbolj pomaga, če kamero usmeriš nad obzorje, da ceste in oken sploh ni v kad
 
 ## Za razvijalce
 
-- Zaznava: `src/detector.ts`, kamera (HTML za WebView): `src/cameraHtml.ts`, simulacija: `src/sim.ts`, zaslon: `App.tsx`
+- Zaznava: `src/detector.ts`, kamera (HTML za WebView): `src/cameraHtml.ts`, simulacija: `src/sim.ts`, zaslon: `App.tsx`,
+  shranjevanje dogodkov: `src/events.ts`, prevodi: `src/i18n.ts`, temperatura: `src/temperature.ts`
+- Simulacija z magnetnim odklonom: `__strela.sim.strike(2, 1.5)` (grom čez 2 s, odklon 1,5 µT)
 - Preizkus zaznave: `node scripts/test-detector.ts`
 - Ikone: `node scripts/make-icons.mjs`
 - Preverjanje tipov in lint: `npx tsc --noEmit`, `npx expo lint`

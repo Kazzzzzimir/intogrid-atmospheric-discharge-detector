@@ -18,6 +18,8 @@ export class Sim {
   private effects: Effect[] = [];
   private thunderAt = Infinity;
   private thunderEnd = 0;
+  private magAt = Infinity;
+  private magAmp = 0;
 
   constructor(det: StrikeDetector) {
     this.det = det;
@@ -32,7 +34,12 @@ export class Sim {
     this.last = Date.now();
     this.timer = setInterval(() => {
       const now = Date.now();
-      for (let t = this.last; t < now; t += 10) this.det.audio(t, this.db(t));
+      for (let t = this.last; t < now; t += 10) {
+        this.det.audio(t, this.db(t));
+        // magnetometer: Zemljino polje ~48 µT + šum 0,1 µT; ob simuliranem udaru kratek odklon
+        const spike = t >= this.magAt && t < this.magAt + 150 ? this.magAmp * Math.exp(-(t - this.magAt) / 50) : 0;
+        this.det.magnetic(t, 20 + (Math.random() - 0.5) * 0.3, spike, 44 + (Math.random() - 0.5) * 0.3);
+      }
       this.last = now;
       this.effects = this.effects.filter(e => e.to > now - 1000);
       const cells = Array.from({ length: 48 }, (_, i) => {
@@ -55,11 +62,14 @@ export class Sim {
     this.effects.push({ from: now, to: now + ms, add });
   }
 
-  /** blisk zdaj, grom po delaySec */
-  strike(delaySec = 3) {
+  /** blisk zdaj, grom po delaySec; magAmp = odklon magnetometra (µT), npr. 2 za bližnji udar */
+  strike(delaySec = 3, magAmp = 0) {
     this.effect(70, () => 120);
-    this.thunderAt = Date.now() + delaySec * 1000;
+    const now = Date.now();
+    this.thunderAt = now + delaySec * 1000;
     this.thunderEnd = this.thunderAt + 3000;
+    this.magAt = now;
+    this.magAmp = magAmp;
   }
 
   headlights() {
