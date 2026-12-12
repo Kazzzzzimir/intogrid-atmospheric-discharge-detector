@@ -1,0 +1,58 @@
+{
+  "expo": {
+    "name": "Strela",
+    "slug": "strela",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "ios": {
+      "supportsTablet": true,
+      "runtimeVersion": "exposdk:58.0.0",
+      "infoPlist": {
+        "NSCameraUsageDescription": "Kamera zaznava blisk strele.",
+        "NSMicrophoneUsageDescription": "Mikrofon zaznava grom."
+      }
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#0b0d10",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false,
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.MODIFY_AUDIO_SETTINGS",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"
+      ],
+      "runtimeVersion": {
+        "policy": "appVersion"
+      }
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "backgroundColor": "#0b0d10",
+    "plugins": [
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Mikrofon zaznava grom."
+        }
+      ]
+    ],
+    "owner": "kazzzzzimir",
+    "extra": {
+      "eas": {
+        "projectId": "d67e7917-cdf1-47ec-a658-5e476c7fdfba"
+      }
+    },
+    "updates": {
+      "url": "https://u.expo.dev/d67e7917-cdf1-47ec-a658-5e476c7fdfba"
+    }
+  }
+}

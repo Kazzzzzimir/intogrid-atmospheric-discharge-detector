@@ -1,0 +1,74 @@
+# Strela – navodila
+
+Aplikacija izmeri oddaljenost udara strele iz časa med **bliskom** (kamera) in **gromom** (mikrofon):
+razdalja = Δt × hitrost zvoka (331,3 + 0,606·T m/s, pri 15 °C 340 m/s, približno 3 s na km).
+
+## Zagon na iPhonu brez računalnika (EAS Update)
+
+Aplikacija je objavljena na Expo strežniku (projekt `@kazzzzzimir/strela`, kanal `production`),
+zato ne potrebuje računalnika ali Wi-Fi.
+
+- V **Expo Go** jo odpreš s povezavo (ostane enaka tudi ob novih različicah):
+  `exp://u.expo.dev/d67e7917-cdf1-47ec-a658-5e476c7fdfba?channel-name=production&runtime-version=exposdk%3A58.0.0`
+  ali s QR kodo na nadzorni plošči Expo (Projects → strela → Updates → zadnja posodobitev → Preview).
+- Prvi zagon potrebuje internet (tudi mobilne podatke). Nato je aplikacija shranjena v Expo Go
+  (»Recently opened«) in **deluje brez interneta**: vse meritve in izračuni tečejo v telefonu.
+- Novo različico objaviš z:
+
+  ```powershell
+  cd C:\dev\strela
+  $env:EAS_NO_VCS='1'; npx eas-cli@latest update --branch production --environment production --message "opis" --platform all
+  ```
+
+## Zagon za razvoj (isti Wi-Fi)
+
+```powershell
+cd C:\dev\strela
+npx expo start
+```
+
+QR kodo skeniraj s kamero iPhona (odpre se v Expo Go). Če se ne poveže: `npx expo start --tunnel`.
+
+## Uporaba
+
+1. Telefon postavi tako, da **miruje** (npr. naslonjen na okno), z zadnjo kamero proti nebu, kjer se bliska.
+2. Tapni **Začni** in dovoli dostop do kamere in mikrofona. Zaslon ostane prižgan.
+   - Zgoraj levo v grafu je slika kamere, ob njej stanje senzorjev (● = deluje).
+3. Ob blisku zaslon za trenutek posvetli, napis pa kaže »Blisk zaznan – čakam na grom …« in sproti
+   narašča razdalja (Δt). Ko se zasliši grom, se izpiše izmerjena razdalja in shrani v **Dnevnik**.
+4. Ročna gumba: **⚡ Blisk** in **🔊 Grom** delujeta kot štoparica, npr. če kamera ne vidi bliska
+   (podnevi, za oblaki) ali je preveč vetra za samodejno zaznavo groma.
+
+Na grafu (zadnjih 15 s): rumeno je svetloba (prag črtkano), modro glasnost v pasu 20–250 Hz,
+rdeča črtkana črta je prag groma za čakajoči blisk, navpične črte so zaznani blisk (rumeno) in grom (zeleno).
+
+**Nastavitve**: temperatura zraka (za hitrost zvoka), prag bliska (manj = občutljiveje), prag groma
+(dB nad šumom pred bliskom), samodejni grom vklop/izklop.
+
+## Kako deluje
+
+- **Blisk**: kamera teče v vgrajenem WebView (Expo Go nima dostopa do sličic kamere). Slika se zmanjša
+  na mrežo 8×6 polj; blisk je nenaden porast svetlosti v vsaj četrtini polj. Ponovni udari istega bliska
+  v 1 s se štejejo kot en blisk.
+- **Grom**: mikrofon (surovi vzorci, `useAudioStream`) → pasovni filter 20–250 Hz → glasnost na 10 ms.
+  Šum se izmeri 4 s pred bliskom. Grom je začetek dviga vsaj 10 dB nad šumom, ki traja vsaj 120 ms
+  (kratki poki se prezrejo). Če grom ne pride v 90 s (~30 km), se zapiše »grom ni bil zaznan«.
+- Več bliskov zapored: grom se pripiše najstarejšemu čakajočemu blisku, rezultat je označen ⚠ (dvoumno).
+
+## Omejitve
+
+- Razdalja velja do **najbližjega dela kanala** strele, ne nujno do mesta udara v tla. Natančnost ~±100–300 m.
+- Grom se sliši do ~15–25 km; dlje meritev ni mogoča.
+- Podnevi kamera bliska pogosto ne zazna (samodejna osvetlitev) – uporabi ⚡.
+- Veter, dež na mikrofonu in promet lahko sprožijo lažen grom – zvišaj prag ali izklopi samodejni grom.
+- Ko je aplikacija v ozadju ali je zaslon zaklenjen, ne meri.
+
+## Za razvijalce
+
+- Zaznava: `src/detector.ts`, kamera (HTML za WebView): `src/cameraHtml.ts`, simulacija: `src/sim.ts`, zaslon: `App.tsx`
+- Preizkus zaznave: `node scripts/test-detector.ts`
+- Ikone: `node scripts/make-icons.mjs`
+- Preverjanje tipov in lint: `npx tsc --noEmit`, `npx expo lint`
+- Spletni predogled: `npx expo start --web`. Brez kamere in mikrofona v konzoli:
+  `__strela.sim.start()`, `__strela.sim.strike(3)` (blisk zdaj, grom čez 3 s → 1,02 km), `__strela.sim.stop()`
+- Prejšnja spletna različica (PWA) je v mapi `pwa/` (`node pwa/serve.js 8090`).
