@@ -12,7 +12,8 @@
       "infoPlist": {
         "NSCameraUsageDescription": "Kamera zaznava blisk strele.",
         "NSMicrophoneUsageDescription": "Mikrofon zaznava grom.",
-        "NSLocationWhenInUseUsageDescription": "PribliĹľna lokacija za trenutno temperaturo zraka (hitrost zvoka)."
+        "NSLocationWhenInUseUsageDescription": "Približna lokacija za trenutno temperaturo zraka (hitrost zvoka) in prikaz udarov na zemljevidu.",
+        "NSMotionUsageDescription": "Kompas in nagib za smer bliska na zemljevidu."
       }
     },
     "android": {
@@ -28,6 +29,7 @@
         "android.permission.RECORD_AUDIO",
         "android.permission.MODIFY_AUDIO_SETTINGS",
         "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.ACCESS_FINE_LOCATION",
         "android.permission.FOREGROUND_SERVICE",
         "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"
       ],
@@ -49,7 +51,7 @@
       [
         "expo-location",
         {
-          "locationWhenInUsePermission": "PribliĹľna lokacija za trenutno temperaturo zraka (hitrost zvoka)."
+          "locationWhenInUsePermission": "Približna lokacija za trenutno temperaturo zraka (hitrost zvoka) in prikaz udarov na zemljevidu."
         }
       ]
     ],

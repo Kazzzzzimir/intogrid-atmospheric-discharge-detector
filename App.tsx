@@ -10,19 +10,22 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import Svg, { Line, Polyline, Text as SvgText } from 'react-native-svg';
 import { WebView } from 'react-native-webview';
 import { requestRecordingPermissionsAsync, setAudioModeAsync, useAudioStream, type AudioStreamBuffer } from 'expo-audio';
-import { MagnetometerUncalibrated } from 'expo-sensors';
+import { Accelerometer, Magnetometer, MagnetometerUncalibrated } from 'expo-sensors';
+import * as Location from 'expo-location';
 import {
   AREA_STEPS, BandRms, ClockMap, DEFAULT_CONFIG, HIST_MS, StrikeDetector, soundSpeed,
-  type DetectorConfig, type Measurement, type Trace,
+  type DetectorConfig, type Kind, type LogEntry, type Measurement, type Mode, type Trace,
 } from './src/detector';
-import { CAMERA_HTML, GRID_H, GRID_W } from './src/cameraHtml';
+import { cameraHtml, GRID_H, GRID_W } from './src/cameraHtml';
+import { aimOf, cameraRay, compassName, fovFor, OrientationTracker, type Lens } from './src/orientation';
+import { EventMap, type MapEvent } from './src/map';
 import { AUTO_TEMP_KEY, AUTO_TEMP_REFRESH_MS, AUTO_TEMP_STALE_MS, fetchAutoTemp, fmtAge, fmtTemp, type AutoTemp } from './src/temperature';
 import { dayKey, loadIndex, readTrace, recKey, saveIndex, writeTrace, type StrikeRecord } from './src/events';
 import { deviceLang, I18nContext, isTKey, makeI18n, useI18n, type I18n, type Lang } from './src/i18n';
 import { Sim } from './src/sim';
 import { PagerBar, recordWindowStyle, SwipePages } from './src/swipe';
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.1.0';
 const CFG_KEY = 'strela-cfg';
 const THEME_KEY = 'theme';
 const LANG_KEY = 'lang';
@@ -55,6 +58,9 @@ const DARK = {
   accent: '#ffd24a',
   audio: '#4fa3ff',
   mag: '#c38bff',
+  bang: '#ff9f43',
+  fw: '#ff5fa2',
+  you: '#2f6fff',
   thunder: '#4cd964',
   alarm: '#ff5a52',
   btn: '#262b33',
@@ -77,6 +83,9 @@ const LIGHT: Palette = {
   accent: '#c99700',
   audio: '#1f6feb',
   mag: '#8a3ffc',
+  bang: '#d9730d',
+  fw: '#d6337a',
+  you: '#2f6fff',
   thunder: '#1f9d48',
   alarm: '#c8322b',
   btn: '#e4e7ec',
@@ -93,8 +102,15 @@ const C: Palette = { ...DARK };
 
 type CamState = { state: 'off' | 'starting' | 'on' | 'error'; msg?: string };
 /** nastavitve zaslona: detektor + način temperature (tempC je ročna vrednost) + magnetometer */
-type AppConfig = DetectorConfig & { tempAuto: boolean; magOn: boolean };
-const DEFAULT_APP_CONFIG: AppConfig = { ...DEFAULT_CONFIG, tempAuto: true, magOn: true };
+type AppConfig = DetectorConfig & { tempAuto: boolean; magOn: boolean; camWide: boolean; camDark: boolean; mapTiles: boolean };
+const DEFAULT_APP_CONFIG: AppConfig = { ...DEFAULT_CONFIG, tempAuto: true, magOn: true, camWide: true, camDark: true, mapTiles: true };
+/** položaj za zemljevid: osveži vsakih toliko, ms; starejši se ne pripne dogodku */
+const POS_REFRESH_MS = 5 * 60 * 1000;
+const POS_MAX_AGE_MS = 30 * 60 * 1000;
+type Pos = { lat: number; lon: number; at: number };
+/** napaka razdalje za zemljevid (začetek groma ±0,1 s, temperatura …), m */
+const distErr = (d: number) => Math.max(50, 0.04 * d + 40);
+const kindColor = (k?: Kind) => (k === 'fireworks' ? C.fw : C.accent);
 
 export default function App() {
   const [theme, setThemeState] = useState<Theme>(Appearance.getColorScheme() === 'light' ? 'light' : 'dark');
@@ -167,6 +183,18 @@ function Main({ theme, setTheme, setLang }: { theme: Theme; setTheme: (t: Theme)
   const [editMask, setEditMask] = useState(false);
   const [maskMsg, setMaskMsg] = useState<string | null>(null);
   const [cardW, setCardW] = useState(320);
+  /** usmeritev telefona (kompas + nagib) za smer bliska */
+  const tracker = useRef(new OrientationTracker(Platform.OS === 'ios' ? -1 : 1)).current;
+  const [compass, setCompass] = useState<'off' | 'on' | 'none'>('off');
+  const declRef = useRef(0);
+  const headAccRef = useRef<number | null>(null);
+  /** simulacija usmeritve v spletnem predogledu (__strela.aim) */
+  const fakeAim = useRef<{ az: number; el: number } | null>(null);
+  const [lens, setLens] = useState<{ lens: Lens; exp: 'set' | 'none' }>({ lens: 'main', exp: 'none' });
+  const [pos, setPosState] = useState<Pos | null>(null);
+  const posRef = useRef<Pos | null>(null);
+  const setPos = useCallback((p: Pos | null) => { posRef.current = p; setPosState(p); }, []);
+  const [showMap, setShowMap] = useState(false);
 
   const tr = (msg: string | null) => (msg && isTKey(msg) ? t(msg) : msg ?? '');
   // stalne funkcije (useCallback), da se okno dogodka ob osveževanju zaslona (100 ms) ne izriše znova
@@ -177,6 +205,8 @@ function Main({ theme, setTheme, setLang }: { theme: Theme; setTheme: (t: Theme)
   const dayStr = useCallback((ms: number) =>
     new Date(ms).toLocaleDateString(locale, { weekday: 'short', day: 'numeric', month: 'numeric', year: 'numeric' }), [locale]);
   const closeRec = useCallback(() => setOpenRec(null), []);
+  const dirText = useCallback((b: number, half?: number) =>
+    `${Math.round(b)}° ${compassName(b, lang)}${half !== undefined ? ` ±${Math.round(half)}°` : ''}`, [lang]);
 
   // ---------- shranjevanje ----------
   useEffect(() => {
@@ -232,11 +262,39 @@ function Main({ theme, setTheme, setLang }: { theme: Theme; setTheme: (t: Theme)
   }, [loaded, cfg.tempAuto, autoTempAt, refreshTemp]);
 
   // ---------- dogodki: dnevnik in arhiv ----------
+  /** smer bliska iz mesta v sliki in usmeritve telefona ob blisku */
+  const directionOf = (e: LogEntry): Partial<StrikeRecord> => {
+    if (!e.dir) return {};
+    const pose = tracker.at(e.at);
+    if (!pose) return {};
+    const fov = fovFor(lens.lens, aspect);
+    const a = aimOf(pose, cameraRay(e.dir.u, e.dir.v, fov), declRef.current);
+    if (!a) return {};
+    // negotovost: kompas (iOS jo poroča), velikost polja mreže, raztros posvetlitve
+    const comp = clamp(headAccRef.current ?? 10, 5, 45);
+    const cell = fov.h / GRID_W / 2;
+    const spread = Math.hypot(e.dir.su * fov.h / 2, e.dir.sv * fov.v / 2);
+    let half = Math.hypot(comp, cell, spread);
+    if (e.dir.lit > 0.5) half = Math.max(half, fov.h / 2);
+    if (!pose.ok) half = Math.max(half, 25);
+    return {
+      bearing: Math.round(a.bearing), bearingHalf: Math.round(Math.min(half, 90)), elev: Math.round(a.elev),
+      ...(pose.ok ? {} : { bearingWarn: true }),
+    };
+  };
+
   det.onResult = e => {
+    const p = posRef.current;
     const rec: StrikeRecord = {
       key: recKey(e.at), at: e.at, day: dayKey(e.at), tempC, tempAuto: useAuto, manual: e.manual,
       flashThr: cfg.flashThr, thunderDb: cfg.thunderDb, areaFrac: cfg.areaFrac,
       ...(e.none ? { none: true } : { dt: e.dt, dist: e.dist, v: e.v, ambiguous: e.ambiguous }),
+      kind: e.kind,
+      ...(e.dir ? { lit: e.dir.lit } : {}),
+      ...(e.flashMs !== undefined ? { flashMs: e.flashMs } : {}),
+      ...directionOf(e),
+      ...(p && Date.now() - p.at < POS_MAX_AGE_MS ? { lat: p.lat, lon: p.lon } : {}),
+      lens: lens.lens,
     };
     setRecords(rs => [rec, ...rs.filter(r => r.key !== rec.key)]);
     if (!e.none) setLast(e);
@@ -260,8 +318,13 @@ function Main({ theme, setTheme, setLang }: { theme: Theme; setTheme: (t: Theme)
 
   // simulacija za konzolo (spletni predogled)
   useEffect(() => {
-    (globalThis as any).__strela = { det, sim };
-  }, [det, sim]);
+    (globalThis as any).__strela = {
+      det, sim, tracker,
+      /** usmeritev za simulacijo: kamera proti azimutu az (°) z nagibom el (°) */
+      aim: (az: number, el = 10) => { fakeAim.current = { az, el }; },
+      setPos: (lat: number, lon: number) => setPos({ lat, lon, at: Date.now() }),
+    };
+  }, [det, sim, tracker, setPos]);
 
   // ---------- mikrofon ----------
   const handlePcm = useCallback((data: Float32Array, sampleRate: number, channels: number) => {
@@ -271,7 +334,7 @@ function Main({ theme, setTheme, setLang }: { theme: Theme; setTheme: (t: Theme)
     }
     const blocks = band.current.push(data, Math.max(1, channels));
     const off = clock.update(band.current.seconds, Date.now());
-    for (const b of blocks) det.audio(off + b.sec * 1000, 20 * Math.log10(b.rms + 1e-9));
+    for (const b of blocks) det.audio(off + b.sec * 1000, 20 * Math.log10(b.rms + 1e-9), 20 * Math.log10(b.rmsHi + 1e-9));
   }, [clock, det]);
 
   const { stream } = useAudioStream({
@@ -304,12 +367,71 @@ function Main({ theme, setTheme, setLang }: { theme: Theme; setTheme: (t: Theme)
     return () => { cancelled = true; sub?.remove(); };
   }, [running, cfg.magOn, det]);
 
+  // ---------- kompas in nagib (smer bliska) ----------
+  useEffect(() => {
+    if (!running) { setCompass('off'); return; }
+    if (Platform.OS === 'web') {
+      // spletni predogled: brez senzorjev, le simulirana usmeritev
+      setCompass('none');
+      const id = setInterval(() => { const f = fakeAim.current; if (f) tracker.fake(Date.now(), f.az, f.el); }, 100);
+      return () => clearInterval(id);
+    }
+    let cancelled = false;
+    const subs: { remove: () => void }[] = [];
+    tracker.reset();
+    (async () => {
+      const ok = await Promise.all([Accelerometer.isAvailableAsync(), Magnetometer.isAvailableAsync()]).catch(() => [false, false]);
+      if (cancelled) return;
+      if (!ok[0] || !ok[1]) { setCompass('none'); return; }
+      Accelerometer.setUpdateInterval(50);
+      Magnetometer.setUpdateInterval(50);
+      subs.push(Accelerometer.addListener(a => tracker.accel(a.x, a.y, a.z)));
+      subs.push(Magnetometer.addListener(m => tracker.magnet(m.x, m.y, m.z)));
+      setCompass('on');
+      // deklinacija (geografski − magnetni sever) in natančnost kompasa iz sistemskega kompasa
+      try {
+        const perm = await Location.getForegroundPermissionsAsync();
+        if (cancelled || !perm.granted) return;
+        const h = await Location.watchHeadingAsync(hd => {
+          if (hd.trueHeading >= 0 && hd.magHeading >= 0) {
+            const d = ((hd.trueHeading - hd.magHeading + 540) % 360) - 180;
+            if (Math.abs(d) < 30) declRef.current = d;
+          }
+          const acc = (hd as any).headingAccuracy;
+          headAccRef.current = typeof acc === 'number' && acc > 0 ? acc : null;
+        });
+        if (cancelled) h.remove(); else subs.push(h);
+      } catch {}
+    })();
+    const id = setInterval(() => tracker.sample(Date.now()), 100);
+    return () => { cancelled = true; clearInterval(id); subs.forEach(x => x.remove()); };
+  }, [running, tracker]);
+
+  // ---------- položaj (za zemljevid; ostane v telefonu) ----------
+  useEffect(() => {
+    if (!running) return;
+    let cancelled = false;
+    const get = async () => {
+      try {
+        const perm = await Location.requestForegroundPermissionsAsync();
+        if (!perm.granted) return;
+        let p = await Location.getLastKnownPositionAsync({ maxAge: POS_REFRESH_MS, requiredAccuracy: 200 }).catch(() => null);
+        if (!p) p = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+        if (!cancelled && p) setPos({ lat: p.coords.latitude, lon: p.coords.longitude, at: Date.now() });
+      } catch {}
+    };
+    get();
+    const id = setInterval(get, POS_REFRESH_MS);
+    return () => { cancelled = true; clearInterval(id); };
+  }, [running, setPos]);
+
   // ---------- kamera ----------
   const onCamMsg = useCallback((raw: string) => {
     let m: any;
     try { m = JSON.parse(raw); } catch { return; }
     if (m.type === 'frame') det.frame(m.t, m.c);
     else if (m.type === 'size' && m.w > 0 && m.h > 0) setAspect(m.h / m.w);
+    else if (m.type === 'lens') setLens({ lens: m.lens === 'ultra' ? 'ultra' : 'main', exp: m.exp === 'set' ? 'set' : 'none' });
     else if (m.type === 'ready') setCam({ state: 'on' });
     else if (m.type === 'error') setCam({ state: 'error', msg: m.message });
   }, [det]);
@@ -387,12 +509,15 @@ function Main({ theme, setTheme, setLang }: { theme: Theme; setTheme: (t: Theme)
   let label = t('lastDist'), big = '– km', sub = notice ?? t(running ? 'aimHint' : 'startHint');
   if (p) {
     const dt = (now - p.t) / 1000;
-    label = p.confirmed ? t('flashWaiting') : t('flashProbe');
+    label = p.confirmed ? t(cfg.mode === 'fireworks' ? 'flashWaitingFw' : 'flashWaiting') : t('flashProbe');
     big = fmtD(dt * v);
     sub = `Δt ${fmt(dt, 1)} s${nWaiting > 1 ? t('nWaiting', { n: nWaiting }) : ''}`;
   } else if (last) {
     big = fmtD(last.dist);
+    const lr = records.find(r => r.key === recKey(last.at));
+    label = `${t('lastDist')} · ${t(last.kind === 'fireworks' ? 'kindFireworks' : 'kindLightning')}`;
     sub = t('resultSub', { dt: fmt(last.dt, 1), v: last.v.toFixed(0), how: last.manual ? t('howManual') : t('howAuto') })
+      + (lr?.bearing !== undefined ? ` · ${dirText(lr.bearing, lr.bearingHalf)}` : '')
       + (last.ambiguous ? ` · ${t('ambiguousShort')}` : '');
   }
   if (!p && rej) sub = t('rejected', { why: t(rej.why === 'slow' ? 'rejSlow' : 'rejSteady') });
@@ -402,14 +527,28 @@ function Main({ theme, setTheme, setLang }: { theme: Theme; setTheme: (t: Theme)
   const flashHl = now - det.lastFlashAt < FLASH_HL_MS;
   const status = p ? t('stWaiting') : running ? t('stListening') : t('stIdle');
   const camText =
-    cam.state === 'on' ? t('camOn') : cam.state === 'starting' ? t('camStarting')
+    cam.state === 'on' ? t('camOnLens', { lens: t(lens.lens === 'ultra' ? 'lensUltra' : 'lensMain'), exp: t(lens.exp === 'set' ? 'expSet' : 'expSoft') })
+      : cam.state === 'starting' ? t('camStarting')
       : cam.state === 'error' ? t('camError', { msg: cam.msg ?? '?' }) : t('camIdle');
   const micText = !running ? t('micIdle') : micErr ? t('micError', { msg: tr(micErr) }) : t('micOn');
   const magText = magState === 'on' ? t('magOn') : magState === 'none' ? t('magNone') : t('magIdle');
+  // kompas: smer, v katero gleda kamera (središče slike)
+  const pose = running ? tracker.at(now) : null;
+  const camAim = pose ? aimOf(pose, [0, 0, -1], declRef.current) : null;
+  const compassText = compass === 'off' ? null
+    : camAim && pose ? t(pose.ok ? 'compassLine' : 'compassBad', { deg: Math.round(camAim.bearing), name: compassName(camAim.bearing, lang), el: Math.round(camAim.elev) })
+      : compass === 'none' ? t('compassWeb') : t('compassNone');
+  const kindTag = (k?: Kind) => (k === 'fireworks' ? '🎆' : '⚡');
 
   const todayRecs = useMemo(() => records.filter(r => r.day === today && !r.hidden), [records, today]);
   const listRecs = useMemo(() => (listTab === 'log' ? todayRecs : records.slice(0, archiveLimit)), [listTab, todayRecs, records, archiveLimit]);
   const howText = (r: StrikeRecord) => (r.manual ? t('howManual') : t('howAuto'));
+  const mapEvents = useMemo(() => todayRecs
+    .filter(r => !r.none && r.dist !== undefined)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- barve se zamenjajo s temo
+    .map((r, i): MapEvent => toMapEvent(r, i === 0)), [todayRecs, theme]);
+  // središče zemljevida: kraj zadnjega dogodka (če ga ima), sicer trenutni položaj
+  const mapCenter = todayRecs.find(r => r.lat !== undefined) ?? pos;
 
   return (
     <SafeAreaView style={s.root} edges={['top', 'left', 'right']}>
@@ -456,11 +595,17 @@ function Main({ theme, setTheme, setLang }: { theme: Theme; setTheme: (t: Theme)
           <Btn style={s.btnSmall} onPress={() => { det.flash(Date.now(), true); setNotice(null); }} label={t('flashBtn')} />
           <Btn style={s.btnSmall} onPress={() => setNotice(det.thunder(Date.now(), true) ? null : t('needFlash'))} label={t('thunderBtn')} />
         </View>
+        <View style={s.modeRow}>
+          <Seg value={cfg.mode} onChange={(m: Mode) => setCfg(c => ({ ...c, mode: m }))}
+            options={[['lightning', t('modeLightning')], ['fireworks', t('modeFireworks')], ['auto', t('modeAuto')]]} />
+        </View>
 
         <View style={s.card} onLayout={e => setCardW(e.nativeEvent.layout.width)}>
           <View style={[s.camRow, editMask && s.camCol]}>
             <View style={[s.camBox, { width: camW, height: camH }]}>
-              {running ? <CameraFeed onMessage={onCamMsg} /> : <Text style={[s.dimFixed, s.small, s.center]}>{t('camOffBox')}</Text>}
+              {running
+                ? <CameraFeed key={`${cfg.camWide}${cfg.camDark}`} wide={cfg.camWide} dark={cfg.camDark} onMessage={onCamMsg} />
+                : <Text style={[s.dimFixed, s.small, s.center]}>{t('camOffBox')}</Text>}
               <MaskGrid mask={cfg.mask} editable={editMask} onToggle={toggleCell} />
             </View>
             {editMask ? (
@@ -480,6 +625,8 @@ function Main({ theme, setTheme, setLang }: { theme: Theme; setTheme: (t: Theme)
                 <SensorLine ok={cam.state === 'on'} text={camText} />
                 <SensorLine ok={running && !micErr} text={micText} />
                 {cfg.magOn && <SensorLine ok={magState === 'on'} text={magText} />}
+                {compassText && <SensorLine ok={!!camAim && !!pose?.ok} text={compassText} />}
+                {running && det.saturated > 0 && <Text style={[s.dim, s.small]}>{t('satCells', { n: det.saturated })}</Text>}
                 <Text style={[s.dim, s.small]}>
                   {t('soundInfo', { v: v.toFixed(0), t: fmtTemp(tempC, i18n), src: useAuto ? t('srcAuto') : t('srcMan') })}
                 </Text>
@@ -493,10 +640,25 @@ function Main({ theme, setTheme, setLang }: { theme: Theme; setTheme: (t: Theme)
           <View style={s.legend}>
             <Text style={[s.small, { color: C.accent }]}>{t('legLight')}</Text>
             <Text style={[s.small, { color: C.audio }]}>{t('legSound')}</Text>
+            {cfg.mode !== 'lightning' && <Text style={[s.small, { color: C.bang }]}>{t('legBang')}</Text>}
             <Text style={[s.small, { color: C.alarm }]}>{t('legThr')}</Text>
             <Text style={[s.small, { color: C.thunder }]}>{t('legThunder')}</Text>
             {cfg.magOn && <Text style={[s.small, { color: C.mag }]}>{t('legMag')}</Text>}
           </View>
+        </View>
+
+        <View style={s.card}>
+          <Pressable onPress={() => setShowMap(x => !x)}>
+            <Text style={s.dim}>{showMap ? '▾' : '▸'} {t('mapToday')} ({mapEvents.length})</Text>
+          </Pressable>
+          {showMap && (
+            <View style={s.mt}>
+              <EventMap lat={mapCenter?.lat} lon={mapCenter?.lon} events={mapEvents} width={cardW - 26} height={Math.min(cardW - 26, 420)}
+                tiles={cfg.mapTiles} colors={{ bg: C.segBg, grid: C.grid, text: C.text, dim: C.dim, btn: C.btn, you: C.you }}
+                labels={{ north: t('mapNorth'), noPos: t('mapNoPos'), attribution: t('mapAttr') }} />
+              <Text style={[s.dim, s.small, s.mt]}>{mapEvents.length ? t('mapLegend') : t('mapEmpty')}</Text>
+            </View>
+          )}
         </View>
 
         <Pressable style={s.card} onPress={() => setShowSettings(x => !x)}>
@@ -504,6 +666,7 @@ function Main({ theme, setTheme, setLang }: { theme: Theme; setTheme: (t: Theme)
         </Pressable>
         {showSettings && (
           <View style={[s.card, s.settings]}>
+            <Text style={[s.dim, s.small]}>{t('modeSub')}</Text>
             <View style={s.stepRow}>
               <View style={s.flex}>
                 <Text style={s.text}>{t('temp')}</Text>
@@ -537,6 +700,12 @@ function Main({ theme, setTheme, setLang }: { theme: Theme; setTheme: (t: Theme)
               onChange={x => setCfg(c => ({ ...c, autoThunder: x }))} />
             <SwitchRow label={t('magSetting')} sub={t('magSettingSub')} value={cfg.magOn}
               onChange={x => setCfg(c => ({ ...c, magOn: x }))} />
+            <SwitchRow label={t('camWide')} sub={t('camWideSub')} value={cfg.camWide}
+              onChange={x => setCfg(c => ({ ...c, camWide: x }))} />
+            <SwitchRow label={t('camDark')} sub={t('camDarkSub')} value={cfg.camDark}
+              onChange={x => setCfg(c => ({ ...c, camDark: x }))} />
+            <SwitchRow label={t('mapTiles')} sub={t('mapTilesSub')} value={cfg.mapTiles}
+              onChange={x => setCfg(c => ({ ...c, mapTiles: x }))} />
           </View>
         )}
 
@@ -557,7 +726,9 @@ function Main({ theme, setTheme, setLang }: { theme: Theme; setTheme: (t: Theme)
                 <Pressable onPress={() => setOpenRec(r)} style={({ pressed }) => [s.logRow, pressed && s.pressed]}>
                   <Text style={[s.dim, s.logTime]}>{clockStr(r.at)}</Text>
                   <View style={s.flex}>
-                    {r.none ? <Text style={s.dim}>{t('noThunder')}</Text> : <Text style={[s.text, s.logDist]}>{fmtD(r.dist)}</Text>}
+                    {r.none
+                      ? <Text style={s.dim}>{kindTag(r.kind)} {t('noThunder')}</Text>
+                      : <Text style={[s.text, s.logDist]}>{kindTag(r.kind)} {fmtD(r.dist)}{r.bearing !== undefined ? `  ${dirText(r.bearing)}` : ''}</Text>}
                     <Text style={[s.dim, s.small]}>
                       {r.none ? '' : `Δt ${fmt(r.dt ?? 0, 1)} s · `}{howText(r)}{r.ambiguous ? ' · ⚠' : ''}
                       {r.magPeak != null && r.magNoise != null && r.magPeak > 4 * r.magNoise ? ' · ⚡B' : ''}
@@ -606,9 +777,17 @@ function Main({ theme, setTheme, setLang }: { theme: Theme; setTheme: (t: Theme)
       </Modal>
 
       <EventModal rec={openRec} records={records} list={listRecs} onClose={closeRec} onOpen={setOpenRec}
-        fmtD={fmtD} clockStr={clockStr} dayStr={dayStr} />
+        fmtD={fmtD} clockStr={clockStr} dayStr={dayStr} dirText={dirText} mapTiles={cfg.mapTiles} theme={theme} />
     </SafeAreaView>
   );
+}
+
+function toMapEvent(r: StrikeRecord, hl: boolean): MapEvent {
+  const d = r.dist ?? 0;
+  return {
+    key: r.key, dist: d, distErr: distErr(d), color: kindColor(r.kind), hl,
+    ...(r.bearing !== undefined ? { bearing: r.bearing, half: r.bearingHalf ?? 20 } : {}),
+  };
 }
 
 // ---------------- okno dogodka z oscilogramom ----------------
@@ -616,6 +795,7 @@ function Main({ theme, setTheme, setLang }: { theme: Theme; setTheme: (t: Theme)
 type EventProps = {
   records: StrikeRecord[]; onClose: () => void; onOpen: (r: StrikeRecord) => void;
   fmtD: (m?: number) => string; clockStr: (ms: number) => string; dayStr: (ms: number) => string;
+  dirText: (b: number, half?: number) => string; mapTiles: boolean; theme: Theme;
 };
 
 const EventModal = React.memo(function EventModal({ rec, list, ...rest }: EventProps & { rec: StrikeRecord | null; list: StrikeRecord[] }) {
@@ -654,7 +834,7 @@ const EventModal = React.memo(function EventModal({ rec, list, ...rest }: EventP
 });
 
 /** ena stran okna dogodka; oscilogram naloži sama */
-function EventPage({ rec, records, onOpen, width, fmtD, clockStr, dayStr, index, count, onPrev, onNext }: EventProps & {
+function EventPage({ rec, records, onOpen, width, fmtD, clockStr, dayStr, dirText, mapTiles, index, count, onPrev, onNext }: EventProps & {
   rec: StrikeRecord; width: number; index: number; count: number; onPrev?: () => void; onNext?: () => void;
 }) {
   const i18n = useI18n();
@@ -676,7 +856,9 @@ function EventPage({ rec, records, onOpen, width, fmtD, clockStr, dayStr, index,
           // brez navpičnega odboja: stran se premika le levo-desno
           <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator bounces={false} alwaysBounceVertical={false} overScrollMode="never">
             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-              <Text style={s.h2}>{rec.none ? t('eventNone') : t('eventTitle')}</Text>
+              <Text style={s.h2}>
+                {rec.kind === 'fireworks' ? `🎆 ${t(rec.none ? 'eventFwNone' : 'eventFw')}` : `⚡ ${t(rec.none ? 'eventNone' : 'eventTitle')}`}
+              </Text>
               <PagerBar index={index} count={count} onPrev={onPrev} onNext={onNext} color={C.text} dim={C.dim} />
             </View>
             <Text style={[s.dim, s.small]}>{dayStr(rec.at)} · {clockStr(rec.at)}</Text>
@@ -687,9 +869,24 @@ function EventPage({ rec, records, onOpen, width, fmtD, clockStr, dayStr, index,
                 <Metric label={t('speed')} value={`${(rec.v ?? 0).toFixed(0)} m/s`}
                   sub={`${fmtTemp(rec.tempC, i18n)} (${rec.tempAuto ? t('srcAuto') : t('srcMan')})`} />
                 <Metric label={t('method')} value={rec.manual ? t('howManual') : t('howAuto')} />
+                {rec.bearing !== undefined && <Metric label={t('dirLabel')} value={dirText(rec.bearing, rec.bearingHalf)} />}
+                {rec.elev !== undefined && <Metric label={t('elevLabel')} value={`${rec.elev}°`} />}
+                {rec.flashMs !== undefined && <Metric label={t('flashDur')} value={`${fmt(rec.flashMs / 1000, 2)} s`}
+                  sub={rec.lit !== undefined ? `${t('litLabel')} ${Math.round(rec.lit * 100)} %` : undefined} />}
               </View>
             )}
             {rec.ambiguous && <Text style={s.warn}>{t('ambiguousNote')}</Text>}
+            {!rec.none && rec.dist !== undefined && (
+              <>
+                {rec.bearing === undefined && <Text style={[s.dim, s.small, s.mt]}>{t('dirNone')}</Text>}
+                {rec.bearingWarn && <Text style={s.warn}>{t('dirWarn')}</Text>}
+                {rec.lit !== undefined && rec.lit > 0.5 && rec.bearing !== undefined && <Text style={[s.dim, s.small, s.mt]}>{t('dirDiffuse')}</Text>}
+                <Text style={s.section}>{t('map')}</Text>
+                <EventMap lat={rec.lat} lon={rec.lon} events={[toMapEvent(rec, true)]} width={width} height={Math.min(width, 300)}
+                  tiles={mapTiles} colors={{ bg: C.segBg, grid: C.grid, text: C.text, dim: C.dim, btn: C.btn, you: C.you }}
+                  labels={{ north: t('mapNorth'), noPos: t('mapNoPos'), attribution: t('mapAttr') }} />
+              </>
+            )}
 
             {trace === 'loading' && <Text style={[s.dim, s.mt]}>{t('loading')}</Text>}
             {!rec.hasTrace && <Text style={[s.dim, s.small, s.mt]}>{t('noTrace')}</Text>}
@@ -737,6 +934,12 @@ function Metric({ label, value, sub, big }: { label: string; value: string; sub?
   );
 }
 
+/** prag groma/poka v pasu, v katerem je bil zaznan */
+const traceThr = (tr: Trace) => {
+  const f = tr.onsetBand === 'hi' ? tr.floorHi : tr.floor;
+  return f !== null && f !== undefined ? f + tr.thunderDb : null;
+};
+
 /** celoten dogodek: svetloba (zgoraj), magnetometer (sredina), zvok (spodaj); 0 s = blisk */
 function TracePlot({ tr, width: W, height: H }: { tr: Trace; width: number; height: number }) {
   const { fmt } = useI18n();
@@ -751,8 +954,10 @@ function TracePlot({ tr, width: W, height: H }: { tr: Trace; width: number; heig
   const ly = (v: number) => lumTop + lumH - (Math.max(v, 0) / lumMax) * lumH;
 
   const audTop = H * bands.aud[0], audH = H * bands.aud[1];
-  const thr = tr.floor !== null ? tr.floor + tr.thunderDb : null;
-  let lo = Math.min(...tr.aud.map(a => a[1])), hi = Math.max(...tr.aud.map(a => a[1]), thr ?? -Infinity);
+  const thr = traceThr(tr);
+  const audHi = tr.audHi ?? [];
+  const allAud = [...tr.aud, ...audHi].map(a => a[1]);
+  let lo = Math.min(...allAud), hi = Math.max(...allAud, thr ?? -Infinity);
   if (!isFinite(lo)) { lo = -80; hi = -20; }
   lo -= 3; hi = Math.max(hi, lo + 30) + 3;
   const ay = (db: number) => audTop + audH - ((db - lo) / (hi - lo)) * audH;
@@ -783,6 +988,7 @@ function TracePlot({ tr, width: W, height: H }: { tr: Trace; width: number; heig
           <SvgText x={3} y={magTop + 9} fill={C.dim} fontSize={9}>{`${fmt(mMax, 2)} µT`}</SvgText>
         </>
       )}
+      {audHi.length > 1 && <Polyline points={pts(audHi, ay)} fill="none" stroke={C.bang} strokeWidth={1} strokeOpacity={0.85} />}
       {tr.aud.length > 1 && <Polyline points={pts(tr.aud, ay)} fill="none" stroke={C.audio} strokeWidth={1.2} />}
       <SvgText x={3} y={audTop + 10} fill={C.dim} fontSize={10}>{`${hi.toFixed(0)} dB`}</SvgText>
       <SvgText x={3} y={audTop + audH - 2} fill={C.dim} fontSize={10}>{`${lo.toFixed(0)} dB`}</SvgText>
@@ -800,7 +1006,8 @@ function OnsetPlot({ tr, width: W, height: H }: { tr: Trace; width: number; heig
   const tc = tr.thunderT ?? 0;
   const t0 = on[0][0], t1 = on[on.length - 1][0];
   const x = (t: number) => ((t - t0) / (t1 - t0 || 1)) * W;
-  const thr = tr.floor !== null ? tr.floor + tr.thunderDb : null;
+  const thr = traceThr(tr);
+  const col = tr.onsetBand === 'hi' ? C.bang : C.audio;
   let lo = Math.min(...on.map(a => a[1])), hi = Math.max(...on.map(a => a[1]), thr ?? -Infinity);
   lo -= 3; hi = Math.max(hi, lo + 20) + 3;
   const ay = (db: number) => 4 + (H - 20) - ((db - lo) / (hi - lo)) * (H - 20);
@@ -812,7 +1019,7 @@ function OnsetPlot({ tr, width: W, height: H }: { tr: Trace; width: number; heig
           <SvgText x={Math.min(x(tc + k) + 2, W - 40)} y={H - 2} fill={C.dim} fontSize={10}>{`${fmt(tc + k, 2)} s`}</SvgText>
         </React.Fragment>
       ))}
-      <Polyline points={on.map(([t, v]) => `${x(t).toFixed(1)},${ay(v).toFixed(1)}`).join(' ')} fill="none" stroke={C.audio} strokeWidth={1.2} />
+      <Polyline points={on.map(([t, v]) => `${x(t).toFixed(1)},${ay(v).toFixed(1)}`).join(' ')} fill="none" stroke={col} strokeWidth={1.2} />
       {thr !== null && <Line x1={0} y1={ay(thr)} x2={W} y2={ay(thr)} stroke={C.alarm} strokeDasharray="4 4" />}
       <Line x1={x(tc)} y1={0} x2={x(tc)} y2={H - 12} stroke={C.thunder} strokeWidth={2} />
       <SvgText x={3} y={12} fill={C.dim} fontSize={10}>{`${hi.toFixed(0)} dB`}</SvgText>
@@ -852,8 +1059,13 @@ function LiveChart({ det, now, cfg, showMag }: { det: StrikeDetector; now: numbe
   // zvok – samodejno merilo, največ ena točka na piksel
   const audTop = H * bands.aud[0], audH = H * bands.aud[1];
   const tl = det.thunderLine();
+  const showHi = cfg.mode !== 'lightning';
   let lo = Infinity, hi = -Infinity;
-  for (const a of det.aud) { if (a.db < lo) lo = a.db; if (a.db > hi) hi = a.db; }
+  for (const a of det.aud) {
+    if (a.db < lo) lo = a.db;
+    if (a.db > hi) hi = a.db;
+    if (showHi && a.hi !== undefined) { if (a.hi < lo) lo = a.hi; if (a.hi > hi) hi = a.hi; }
+  }
   if (!isFinite(lo)) { lo = -80; hi = -20; }
   if (tl) hi = Math.max(hi, tl.db); // prag naj bo vedno na grafu
   lo -= 3; hi = Math.max(hi, lo + 30) + 3;
@@ -864,6 +1076,17 @@ function LiveChart({ det, now, cfg, showMag }: { det: StrikeDetector; now: numbe
     let m = det.aud[i];
     for (let j = i + 1; j < Math.min(i + stride, det.aud.length); j++) if (det.aud[j].db > m.db) m = det.aud[j];
     audPts.push(`${x(m.t).toFixed(1)},${ay(m.db).toFixed(1)}`);
+  }
+  const hiPts: string[] = [];
+  if (showHi) {
+    for (let i = 0; i < det.aud.length; i += stride) {
+      let m = -Infinity, t = det.aud[i].t;
+      for (let j = i; j < Math.min(i + stride, det.aud.length); j++) {
+        const h = det.aud[j].hi;
+        if (h !== undefined && h > m) { m = h; t = det.aud[j].t; }
+      }
+      if (isFinite(m)) hiPts.push(`${x(t).toFixed(1)},${ay(m).toFixed(1)}`);
+    }
   }
 
   const p = det.waiting();
@@ -890,6 +1113,7 @@ function LiveChart({ det, now, cfg, showMag }: { det: StrikeDetector; now: numbe
             <SvgText x={3} y={magTop + 9} fill={C.dim} fontSize={9}>{`${fmt(mMax, 2)} µT`}</SvgText>
           </>
         )}
+        {hiPts.length > 1 && <Polyline points={hiPts.join(' ')} fill="none" stroke={C.bang} strokeWidth={1.2} strokeOpacity={0.9} />}
         {audPts.length > 1 && <Polyline points={audPts.join(' ')} fill="none" stroke={C.audio} strokeWidth={1.5} />}
         <SvgText x={3} y={audTop + 10} fill={C.dim} fontSize={10}>{`${hi.toFixed(0)} dB`}</SvgText>
         <SvgText x={3} y={audTop + audH - 2} fill={C.dim} fontSize={10}>{`${lo.toFixed(0)} dB`}</SvgText>
@@ -910,7 +1134,8 @@ function LiveChart({ det, now, cfg, showMag }: { det: StrikeDetector; now: numbe
 
 // ---------------- komponente ----------------
 
-function CameraFeed({ onMessage }: { onMessage: (s: string) => void }) {
+function CameraFeed({ onMessage, wide, dark }: { onMessage: (s: string) => void; wide: boolean; dark: boolean }) {
+  const CAMERA_HTML = useMemo(() => cameraHtml({ wide, dark }), [wide, dark]);
   useEffect(() => {
     if (Platform.OS !== 'web') return;
     const h = (e: MessageEvent) => { if (typeof e.data === 'string') onMessage(e.data); };
@@ -1088,6 +1313,7 @@ const makeStyles = () => StyleSheet.create({
   maskHelp: { marginVertical: 8, lineHeight: 17 },
   maskBtn: { alignSelf: 'flex-start', marginTop: 6 },
   legend: { flexDirection: 'row', flexWrap: 'wrap', gap: 12, marginTop: 4 },
+  modeRow: { flexDirection: 'row', justifyContent: 'center', marginBottom: 10 },
   settings: { gap: 14 },
   stepRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   seg: { flexDirection: 'row', backgroundColor: C.segBg, borderRadius: 8, padding: 2, flexShrink: 1 },

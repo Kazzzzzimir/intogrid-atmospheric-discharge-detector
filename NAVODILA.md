@@ -55,6 +55,50 @@ lokacijo, osveži se vsakih 30 min; brez interneta ostane zadnja vrednost), prag
 del slike, ki mora posvetliti (⅛, ¼, ½ – večje = manj lažnih zaznav od posameznih luči), prag groma
 (dB nad šumom pred bliskom), samodejni grom, magnetometer (eksperimentalno).
 
+### Strela, ognjemet, samodejno
+
+Pod gumbi izbereš, kaj se zaznava:
+- **⚡ Strela** – kot doslej: blisk v vsaj delu slike (nastavitev), grom v pasu 20–250 Hz, čakanje do 90 s.
+- **🎆 Ognjemet** – razcvet je v sliki majhen (dovolj so ~3 polja), sme svetiti do 4 s in zrasti v ~0,25 s;
+  pok je kratek (30 ms) v pasu 300–4000 Hz, čaka se do 12 s (~4 km). Na grafu je ta pas oranžen.
+- **Samodejno** – zaznava oboje in vsak dogodek razvrsti: Δt nad 7 s je vedno strela; sicer šteje
+  trajanje bliska (ognjemet ≥ 0,7 s), velikost v sliki (ognjemet ≤ 20 %, osvetljen oblak ≥ 40 %) in pas,
+  v katerem je bil zaznan zvok. Razvrstitev je ocena; ob velikem ognjemetu, ko poka več izstrelkov hkrati,
+  so dogodki pogosto označeni ⚠ (dvoumno).
+
+V dnevniku je ob vsakem dogodku ⚡ ali 🎆.
+
+### Smer in zemljevid
+
+Kamera ve, **kje v sliki** je posvetlilo (težišče polj, ki so se najbolj posvetlila), kompas in merilnik
+pospeška pa, **kam gleda telefon** (azimut in nagib; vrstica »Kompas: …« ob kameri). Iz obojega in razdalje
+aplikacija izračuna smer bliska (npr. »223° JZ ±19°«) in ga nariše na **zemljevidu**:
+- **izsek** = smer ± negotovost × razdalja ± napaka. Negotovost je vsota napake kompasa (iOS jo sporoči, sicer
+  10°), velikosti polja mreže in raztrosa posvetlitve. Če je posvetlil večji del slike (oblak), je izsek širok.
+- **obroč** = smer ni znana (ročni blisk ⚡, telefon ni bil obrnjen proti blisku, kompas ni deloval).
+- Rumeno strela, roza ognjemet; zadnji dogodek je poudarjen. **+/−** povečava.
+
+Karta **Zemljevid – današnji dogodki** je pod grafom (tap, da se odpre); vsak dogodek ima svoj zemljevid
+tudi v oknu dogodka. Podlaga je OpenStreetMap (potrebuje internet, ogledane ploščice telefon predpomni);
+brez interneta ali z izklopljeno nastavitvijo **Zemljevid iz interneta** ostane kompasna roža s krogi razdalje.
+Položaj telefona se shrani le v telefonu ob dogodku.
+
+Za dobro smer: telefon **pokonci** (ne leže), kamera proti nevihti/ognjemetu, stran od železa (ograja,
+avto, zvočnik), med meritvijo naj miruje. Če kompas kaže »⚠ moten«, je smer manj zanesljiva.
+Kompas po potrebi umeri z gibom v obliki osmice.
+
+### Širokokotna kamera in zatemnitev
+
+- **Širokokotna kamera** (privzeto vklopljena): aplikacija poišče ultra širokokotni objektiv (na iPhonu
+  »Back Ultra Wide Camera«) – vidno polje pokonci ~90° namesto ~50°. Kateri objektiv teče, piše ob kameri.
+  Če ga telefon ne ponudi spletnemu pogledu, ostane glavna kamera.
+- **Zatemnitev kamere**: kjer telefon dovoli (Android Chrome), se osvetlitev zmanjša za do 2 EV. iPhone tega
+  ne dovoli – tam piše »programska zatemnitev«: vsako polje ima svojo osnovno svetlost (odšteje se), polja,
+  ki so prenasičena (svetla luč, > 235 od 255), pa se izločijo, ker se ne morejo več posvetliti (število piše
+  ob kameri).
+- **Sprednja kamera hkrati z zadnjo ni mogoča** – v Expo Go/spletnem pogledu teče le ena kamera naenkrat,
+  izmenjevanje pa bi zgrešilo bliske.
+
 ### Dnevnik in arhiv
 
 Vsak dan se začne nov **Dnevnik** (samo današnji dogodki; ✕ odstrani dogodek iz dnevnika). **Arhiv** trajno
@@ -101,11 +145,17 @@ Najbolj pomaga, če kamero usmeriš nad obzorje, da ceste in oken sploh ni v kad
 - Podnevi kamera bliska pogosto ne zazna (samodejna osvetlitev) – uporabi ⚡.
 - Veter, dež na mikrofonu in promet lahko sprožijo lažen grom – zvišaj prag ali izklopi samodejni grom.
 - Ko je aplikacija v ozadju ali je zaslon zaklenjen, ne meri.
+- Smer: kompas v telefonu se zmoti za 5–15° (ob železu več); na 5 km je to 0,5–1,3 km bočno. Vidni kot
+  objektiva je privzet (ultra 13 mm, glavni 26 mm ekvivalent), ne izmerjen za vsak telefon.
+- Če kamera vidi le osvetljen oblak, ne kanala, je smer groba (smer oblaka, ne udara).
 
 ## Za razvijalce
 
 - Zaznava: `src/detector.ts`, kamera (HTML za WebView): `src/cameraHtml.ts`, simulacija: `src/sim.ts`, zaslon: `App.tsx`,
-  shranjevanje dogodkov: `src/events.ts`, prevodi: `src/i18n.ts`, temperatura: `src/temperature.ts`
+  shranjevanje dogodkov: `src/events.ts`, prevodi: `src/i18n.ts`, temperatura: `src/temperature.ts`,
+  usmeritev (kompas, nagib, vidni kot): `src/orientation.ts`, zemljevid: `src/map.tsx`
+- Simulacija smeri in ognjemeta: `__strela.setPos(46.17, 14.31)`, `__strela.aim(200, 10)` (kamera proti 200°,
+  nagib 10°), `__strela.sim.strikeRight(3)` (blisk v desni polovici slike), `__strela.sim.fireworks(1.5, 5)`
 - Simulacija z magnetnim odklonom: `__strela.sim.strike(2, 1.5)` (grom čez 2 s, odklon 1,5 µT)
 - Preizkus zaznave: `node scripts/test-detector.ts`
 - Ikone: `node scripts/make-icons.mjs`

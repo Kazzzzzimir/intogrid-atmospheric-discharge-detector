@@ -35,6 +35,22 @@ export interface StrikeRecord {
   magNoise?: number | null;
   /** odstranjen iz dnevnika (v arhivu ostane) */
   hidden?: boolean;
+  /** strela (privzeto, tudi starejši zapisi) ali ognjemet */
+  kind?: 'lightning' | 'fireworks';
+  /** smer bliska: azimut od geografskega severa (°), ± polovica kota negotovosti, višina nad obzorjem (°) */
+  bearing?: number;
+  bearingHalf?: number;
+  elev?: number;
+  /** kompas morda moten (železo v bližini, gibanje) */
+  bearingWarn?: boolean;
+  /** položaj opazovalca (samo na telefonu, ne pošilja se nikamor) */
+  lat?: number;
+  lon?: number;
+  /** delež posvetljene slike in trajanje bliska, ms */
+  lit?: number;
+  flashMs?: number;
+  /** objektiv: ultra širokokotni ali glavni */
+  lens?: 'ultra' | 'main';
 }
 
 const INDEX_KEY = 'strela.index.v1';

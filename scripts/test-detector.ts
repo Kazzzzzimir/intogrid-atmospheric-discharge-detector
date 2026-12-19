@@ -1,8 +1,9 @@
 // Preizkus zaznave:  node scripts/test-detector.ts
 import {
-  BandRms, StrikeDetector, DEFAULT_CONFIG, MAX_WAIT_MS,
+  BandRms, StrikeDetector, DEFAULT_CONFIG, MAX_WAIT_MS, classify, flashDirection,
   type DetectorConfig, type LogEntry, type Measurement, type Trace,
 } from '../src/detector.ts';
+import { aimOf, cameraRay, fovFor, OrientationTracker, poseFrom, poseLooking, type Vec } from '../src/orientation.ts';
 
 let fails = 0;
 function check(name: string, ok: boolean, info = '') {
@@ -15,7 +16,7 @@ const quiet = () => -60 + rnd() * 4;
 const loudAfter = (ms0: number) => (ms: number) => (ms >= ms0 ? -30 + rnd() * 3 : quiet());
 
 /** simulacija: sličice po cellsAt(frame) (30 fps), zvok po dbAt(ms) na 10 ms */
-function run(opts: { totalMs: number; cellsAt: (f: number) => number[]; dbAt: (ms: number) => number; cfg?: Partial<DetectorConfig> }) {
+function run(opts: { totalMs: number; cellsAt: (f: number) => number[]; dbAt: (ms: number) => number; hiAt?: (ms: number) => number; cfg?: Partial<DetectorConfig> }) {
   const det = new StrikeDetector({ ...DEFAULT_CONFIG, ...opts.cfg });
   const out: LogEntry[] = [];
   det.onResult = e => out.push(e);
@@ -26,7 +27,7 @@ function run(opts: { totalMs: number; cellsAt: (f: number) => number[]; dbAt: (m
       det.frame(t0 + frame * FRAME, opts.cellsAt(frame));
       frame++;
     }
-    det.audio(t0 + ms, opts.dbAt(ms));
+    det.audio(t0 + ms, opts.dbAt(ms), opts.hiAt?.(ms));
   }
   return { det, out, msOf: (m: Measurement) => m.at - t0 };
 }
@@ -212,6 +213,89 @@ const flashAt = (frames: number[], amp = 120, cells = (_i: number) => true) =>
   const l100 = level(100), l2k = level(2000);
   check('filter 100 Hz ≈ −9 dB', Math.abs(l100 - -9.03) < 1, `${l100.toFixed(1)} dB`);
   check('filter 2 kHz dušen > 30 dB', l100 - l2k > 30, `${(l100 - l2k).toFixed(1)} dB`);
+}
+
+// ---------- smer bliska v sliki ----------
+{
+  // blisk le v stolpcih 6–7 (desno), vse vrstice
+  const { out } = run({ totalMs: 8000, cellsAt: flashAt([60, 61], 120, i => i % 8 >= 6), dbAt: loudAfter(5000) });
+  const m = out[0] as Measurement;
+  check('smer: blisk desno → u > 0,6', !!m?.dir && m.dir.u > 0.6 && Math.abs(m.dir.v) < 0.2, m?.dir ? `u ${m.dir.u} v ${m.dir.v} lit ${m.dir.lit}` : 'brez smeri');
+}
+{
+  const inc = new Float32Array(48);
+  inc[0] = 100; // levo zgoraj
+  const d = flashDirection(inc, Array.from({ length: 48 }, (_, i) => i));
+  check('flashDirection: polje 0 = levo zgoraj', !!d && d.u < -0.8 && d.v > 0.8 && d.lit < 0.03, d ? `u ${d.u} v ${d.v}` : '');
+}
+
+// ---------- prenasičena polja ----------
+{
+  // polja 0–7 so prenasičena (luč 250), blisk v ostalih
+  const { det, out } = run({
+    totalMs: 8000, dbAt: loudAfter(5000),
+    cellsAt: f => Array.from({ length: 48 }, (_, i) => (i < 8 ? 250 : 20 + rnd() * 2 + (f === 60 || f === 61 ? 120 : 0))),
+  });
+  check('prenasičena polja izločena, blisk zaznan', det.saturated === 8 && out.length === 1 && !(out[0] as Measurement).none, `nasičenih ${det.saturated}`);
+}
+
+// ---------- ognjemet ----------
+/** razcvet ognjemeta v poljih 13, 14, 21, 22 od sličice 60: dvig 5 sličic, ugaša ~1,3 s */
+const bloom = grid((i, f) => {
+  if (![13, 14, 21, 22].includes(i) || f < 60) return 0;
+  const d = f - 60;
+  return 140 * (d < 5 ? d / 5 : Math.max(0, 1 - (d - 5) / 45));
+});
+/** pok čez 1,5 s po razcvetu (sličica 60 = 2000 ms): kratek in širokopasoven */
+const bangHi = (ms: number) => (ms >= 3500 && ms < 3580 ? -22 + rnd() * 3 : ms >= 3580 && ms < 3900 ? -40 + rnd() * 3 : -64 + rnd() * 4);
+{
+  const { out } = run({ totalMs: 6000, cellsAt: bloom, dbAt: quiet, hiAt: bangHi, cfg: { mode: 'fireworks' } });
+  const m = out[0] as Measurement;
+  check('ognjemet: zaznan pok', out.length === 1 && !m.none && m.kind === 'fireworks' && Math.abs(m.dt - 1.5) < 0.05,
+    m ? `Δt ${m.dt?.toFixed(2)} s, ${m.kind}, blisk ${m.flashMs} ms` : 'nič');
+}
+{
+  const { out } = run({ totalMs: 6000, cellsAt: bloom, dbAt: quiet, hiAt: bangHi, cfg: { mode: 'auto' } });
+  const m = out[0] as Measurement;
+  check('samodejno: ognjemet razvrščen', out.length === 1 && !m.none && m.kind === 'fireworks', m ? `${m.kind}, lit ${m.dir?.lit}, ${m.flashMs} ms, pas ${m.band}` : 'nič');
+}
+{
+  const { out } = run({
+    totalMs: 12000, cellsAt: flashAt([60, 61]), cfg: { mode: 'auto' },
+    dbAt: ms => (ms < 8000 ? quiet() : -28 - (ms - 8000) * 0.003 + rnd() * 4),
+    hiAt: ms => (ms < 8000 ? -64 + rnd() * 4 : -45 + rnd() * 3),
+  });
+  const m = out[0] as Measurement;
+  check('samodejno: strela razvrščena', out.length === 1 && !m.none && m.kind === 'lightning' && Math.abs(m.dt - 6) < 0.05,
+    m ? `${m.kind}, Δt ${m.dt?.toFixed(2)}` : 'nič');
+}
+{
+  const { out } = run({ totalMs: 3000, cellsAt: flashAt([60]), dbAt: ms => (ms >= 2500 && ms < 2550 ? -25 : quiet()) });
+  check('strela: kratek pok prezrt tudi z dvema pasovoma', out.length === 0);
+  check('classify: Δt 12 s je strela', classify({ dt: 12, flashMs: 2000, lit: 0.05, band: 'hi' }) === 'lightning');
+}
+
+// ---------- usmeritev ----------
+{
+  const near = (a: number, b: number, tol = 0.5) => Math.abs(((a - b + 540) % 360) - 180) < tol;
+  const p = poseLooking(0, 200, 10);
+  const a = aimOf(p, [0, 0, -1])!;
+  check('usmeritev: središče slike', near(a.bearing, 200) && Math.abs(a.elev - 10) < 0.5, `${a.bearing.toFixed(1)}° / ${a.elev.toFixed(1)}°`);
+  const fov = fovFor('ultra', 4 / 3);
+  check('ultra širokokotna pokonci ≈ 90°', Math.abs(fov.h - 90) < 1, `${fov.h.toFixed(1)}° × ${fov.v.toFixed(1)}°`);
+  const a2 = aimOf(poseLooking(0, 200, 0), cameraRay(1, 0, fov))!;
+  check('usmeritev: desni rob slike = +45°', near(a2.bearing, 245, 1), `${a2.bearing.toFixed(1)}°`);
+  // senzorji: pospešek v slogu iOS (smer težnosti = −gor), polje B = sever 20 µT, navzdol 44 µT
+  const lin = (e: number, n: number, u: number): Vec => [0, 1, 2].map(k => e * p.east[k] + n * p.north[k] + u * p.up[k]) as Vec;
+  const acc = lin(0, 0, -1), mag = lin(0, 20, -44);
+  const ps = poseFrom(0, acc, -1, mag)!;
+  const a3 = aimOf(ps, [0, 0, -1])!;
+  check('usmeritev iz senzorjev', near(a3.bearing, 200) && Math.abs(a3.elev - 10) < 0.5, `${a3.bearing.toFixed(1)}°`);
+  const tr = new OrientationTracker(1);
+  for (let k = 0; k < 200; k++) { tr.accel(...acc); tr.magnet(...mag); }
+  const s4 = tr.sample(1000)!;
+  check('predznak pospeška se določi sam', tr.sign === -1 && tr.signSure && near(aimOf(s4, [0, 0, -1])!.bearing, 200), `sign ${tr.sign}`);
+  check('deklinacija se prišteje', near(aimOf(p, [0, 0, -1], 4)!.bearing, 204));
 }
 
 console.log(fails ? `\n${fails} napak` : '\nVse OK');
