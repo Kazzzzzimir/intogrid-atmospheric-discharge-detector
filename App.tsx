@@ -894,10 +894,12 @@ function EventPage({ rec, records, onOpen, width, fmtD, clockStr, dayStr, dirTex
               <>
                 <Text style={s.section}>{t('overview')}</Text>
                 <TracePlot tr={tr} width={width} height={220} />
+                <TraceLegend tr={tr} fw={rec.kind === 'fireworks'} />
                 {tr.thunderT !== null && tr.onset.length > 1 && (
                   <>
-                    <Text style={s.section}>{t('onsetZoom')}</Text>
+                    <Text style={s.section}>{t(rec.kind === 'fireworks' ? 'onsetZoomFw' : 'onsetZoom')}</Text>
                     <OnsetPlot tr={tr} width={width} height={120} />
+                    <TraceLegend tr={tr} fw={rec.kind === 'fireworks'} onset />
                   </>
                 )}
                 <Text style={[s.dim, s.small, s.mt]}>
@@ -930,6 +932,33 @@ function Metric({ label, value, sub, big }: { label: string; value: string; sub?
       <Text style={[s.dim, s.small]}>{label}</Text>
       <Text style={[s.text, big ? s.metricBig : s.metricVal]}>{value}</Text>
       {sub ? <Text style={[s.dim, s.small]}>{sub}</Text> : null}
+    </View>
+  );
+}
+
+/** legenda barv pod oscilogramom dogodka (le črte, ki so na grafu) */
+function TraceLegend({ tr, fw, onset }: { tr: Trace; fw: boolean; onset?: boolean }) {
+  const { t } = useI18n();
+  const hiBand = tr.onsetBand === 'hi';
+  const items: [string, string][] = onset
+    ? [
+      [hiBand ? C.bang : C.audio, t(hiBand ? 'legBang' : 'legSound')],
+      ...(traceThr(tr) !== null ? [[C.alarm, t(hiBand ? 'legBangThr' : 'legThr')] as [string, string]] : []),
+      [C.thunder, t(fw ? 'legBangMark' : 'legThunder')],
+    ]
+    : [
+      [C.accent, t('legLight')],
+      [C.accent, t('legFlashThr')],
+      [C.accent, t('legFlash')],
+      ...(tr.mag.length > 1 ? [[C.mag, t('legMag')] as [string, string]] : []),
+      [C.audio, t('legSound')],
+      ...((tr.audHi?.length ?? 0) > 1 ? [[C.bang, t('legBang')] as [string, string]] : []),
+      ...(traceThr(tr) !== null ? [[C.alarm, t(hiBand ? 'legBangThr' : 'legThr')] as [string, string]] : []),
+      ...(tr.thunderT !== null ? [[C.thunder, t(fw ? 'legBangMark' : 'legThunder')] as [string, string]] : []),
+    ];
+  return (
+    <View style={s.legend}>
+      {items.map(([c, l]) => <Text key={l} style={[s.small, { color: c }]}>{l}</Text>)}
     </View>
   );
 }
